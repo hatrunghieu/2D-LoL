@@ -32,6 +32,17 @@ npm start
 
 Open `http://localhost:3001` in your browser.
 
+### Deploy on Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/hatrunghieu/2D-LoL)
+
+Uses [render.yaml](./render.yaml) (Node 22, Singapore region, Free plan, `/health` check). If creating a Web Service manually instead:
+
+- **Build Command**: `npm ci --include=dev && npm run build`
+- **Start Command**: `npm start`
+- **Health Check Path**: `/health`
+- **Region**: `Singapore`
+
 ### Development & Verification
 
 ```bash

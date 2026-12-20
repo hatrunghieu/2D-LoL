@@ -56,6 +56,14 @@ export function createServer(options?: { staticDir?: string; tickMs?: number }):
 
   const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
 
+  // Keep idle WebSocket connections alive behind reverse proxies (e.g. Render)
+  const keepalive = setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.readyState === 1) client.ping();
+    }
+  }, 25_000);
+  keepalive.unref();
+
   wss.on('connection', (ws) => {
     ws.on('message', (data) => {
       let msg: C2SMessage;
@@ -85,6 +93,7 @@ export function createServer(options?: { staticDir?: string; tickMs?: number }):
       }),
     close: () =>
       new Promise<void>((resolveClose) => {
+        clearInterval(keepalive);
         roomManager.disposeAll();
         wss.close(() => {
           httpServer.close(() => resolveClose());
