@@ -34,7 +34,20 @@ interface Effect {
     | 'exhaust_cast'
     | 'ghost_cast'
     | 'smite_bolt'
-    | 'level_up';
+    | 'level_up'
+    | 'zhonya_stasis'
+    | 'ga_revive'
+    | 'darius_q_swing'
+    | 'darius_e_pull'
+    | 'darius_r_dunk'
+    | 'yi_q_alpha'
+    | 'yasuo_q_thrust'
+    | 'yasuo_q_circle'
+    | 'yasuo_r_slashes'
+    | 'jinx_r_boom'
+    | 'thresh_e_flay'
+    | 'thresh_r_box'
+    | 'plate_break';
   x: number;
   y: number;
   toX?: number;
@@ -57,10 +70,16 @@ const MAX_EFFECTS = 80;
 export class VfxSystem {
   private particles: Particle[] = [];
   private effects: Effect[] = [];
+  public shakeIntensity = 0;
 
   public clear(): void {
     this.particles.length = 0;
     this.effects.length = 0;
+    this.shakeIntensity = 0;
+  }
+
+  public addShake(amount: number): void {
+    this.shakeIntensity = Math.min(10, Math.max(this.shakeIntensity, amount));
   }
 
   private pushEffect(ef: Omit<Effect, 'age'>): void {
@@ -123,7 +142,13 @@ export class VfxSystem {
   }
 
   public handleEvent(ev: SimEvent): void {
+    if (ev.type === 'objective') {
+      this.addShake(ev.kind === 'baron' || ev.kind === 'dragon' ? 7 : 5);
+      return;
+    }
+
     if (ev.type === 'beam_fire' && ev.kind === 'lux_r') {
+      this.addShake(6.5);
       this.pushEffect({
         kind: 'lux_r_beam',
         x: ev.ox,
@@ -425,11 +450,189 @@ export class VfxSystem {
         });
         this.emitBurst(ev.x, ev.y, 20, 40, 170, 4, 8, 0.45, 0.85, ['#fffbe0', '#ffe478', '#f0a832'], 'star', -140);
         break;
+
+      case 'zhonya_stasis':
+        this.pushEffect({
+          kind: 'zhonya_stasis',
+          x: ev.x,
+          y: ev.y,
+          color: '#ffd84d',
+          secondary: '#fff7c2',
+          duration: 0.7
+        });
+        this.emitBurst(ev.x, ev.y, 16, 40, 170, 4, 8, 0.3, 0.65, ['#ffd84d', '#fff7c2', '#f5a623'], 'star');
+        break;
+
+      case 'ga_revive':
+        this.addShake(5);
+        this.pushEffect({
+          kind: 'ga_revive',
+          x: ev.x,
+          y: ev.y,
+          color: '#ffe278',
+          secondary: '#ffffff',
+          duration: 0.85
+        });
+        this.emitBurst(ev.x, ev.y, 26, 90, 320, 5, 10, 0.35, 0.75, ['#ffffff', '#ffe278', '#f5b832'], 'star', -60);
+        break;
+
+      case 'darius_q_swing':
+        this.pushEffect({
+          kind: 'darius_q_swing',
+          x: ev.x,
+          y: ev.y,
+          radius: ev.radius ?? 310,
+          color: '#ff3b3b',
+          secondary: '#ffd4c4',
+          duration: 0.36
+        });
+        this.emitBurst(ev.x, ev.y, 18, 120, 310, 4, 8, 0.18, 0.35, ['#ff3b3b', '#b81414', '#ffb8a0'], 'spark');
+        break;
+
+      case 'darius_e_pull':
+        this.pushEffect({
+          kind: 'darius_e_pull',
+          x: ev.x,
+          y: ev.y,
+          dirX: ev.dirX ?? 1,
+          dirY: ev.dirY ?? 0,
+          color: '#ff4848',
+          secondary: '#ffe0d4',
+          duration: 0.32
+        });
+        this.emitBurst(ev.x, ev.y, 12, 90, 260, 4, 7, 0.18, 0.32, ['#ff4848', '#b81c1c'], 'spark');
+        break;
+
+      case 'darius_r_dunk':
+        this.addShake(8);
+        this.pushEffect({
+          kind: 'darius_r_dunk',
+          x: ev.x,
+          y: ev.y,
+          color: '#e62222',
+          secondary: '#ffb3a3',
+          duration: 0.58
+        });
+        this.emitBurst(ev.x, ev.y, 32, 130, 460, 5, 12, 0.28, 0.62, ['#ff2a2a', '#990e0e', '#ffd4c4'], 'spark');
+        break;
+
+      case 'yi_q_alpha':
+        this.pushEffect({
+          kind: 'yi_q_alpha',
+          x: ev.x,
+          y: ev.y,
+          toX: ev.toX ?? ev.x,
+          toY: ev.toY ?? ev.y,
+          color: '#7ef2ff',
+          secondary: '#ffe985',
+          duration: 0.32
+        });
+        this.emitBurst(ev.toX ?? ev.x, ev.toY ?? ev.y, 14, 110, 340, 4, 8, 0.16, 0.32, ['#7ef2ff', '#ffffff', '#ffe985'], 'spark');
+        break;
+
+      case 'yasuo_q_thrust':
+        this.pushEffect({
+          kind: 'yasuo_q_thrust',
+          x: ev.x,
+          y: ev.y,
+          dirX: ev.dirX ?? 1,
+          dirY: ev.dirY ?? 0,
+          color: '#a8f0ff',
+          secondary: '#ffffff',
+          duration: 0.26
+        });
+        this.emitBurst(ev.x + (ev.dirX ?? 1) * 140, ev.y + (ev.dirY ?? 0) * 140, 10, 80, 250, 3, 7, 0.15, 0.28, ['#c4f5ff', '#ffffff'], 'spark');
+        break;
+
+      case 'yasuo_q_circle':
+        this.pushEffect({
+          kind: 'yasuo_q_circle',
+          x: ev.x,
+          y: ev.y,
+          radius: ev.radius ?? 220,
+          color: '#9ef0ff',
+          secondary: '#ffffff',
+          duration: 0.3
+        });
+        this.emitBurst(ev.x, ev.y, 16, 120, 300, 4, 8, 0.18, 0.32, ['#9ef0ff', '#ffffff'], 'spark');
+        break;
+
+      case 'yasuo_r_slashes':
+        this.addShake(6.5);
+        this.pushEffect({
+          kind: 'yasuo_r_slashes',
+          x: ev.x,
+          y: ev.y,
+          color: '#9ef0ff',
+          secondary: '#ffffff',
+          duration: 0.6
+        });
+        this.emitBurst(ev.x, ev.y, 26, 120, 380, 4, 10, 0.22, 0.5, ['#a8f0ff', '#ffffff', '#52b8e8'], 'spark');
+        break;
+
+      case 'jinx_r_boom':
+        this.addShake(8.5);
+        this.pushEffect({
+          kind: 'jinx_r_boom',
+          x: ev.x,
+          y: ev.y,
+          radius: ev.radius ?? 280,
+          color: '#ff4eb8',
+          secondary: '#4ef2ff',
+          duration: 0.64
+        });
+        this.emitBurst(ev.x, ev.y, 34, 150, 520, 5, 13, 0.3, 0.68, ['#ff4eb8', '#4ef2ff', '#fff59c', '#ffffff'], 'star');
+        break;
+
+      case 'thresh_e_flay':
+        this.pushEffect({
+          kind: 'thresh_e_flay',
+          x: ev.x,
+          y: ev.y,
+          dirX: ev.dirX ?? 1,
+          dirY: ev.dirY ?? 0,
+          color: '#2ef5a8',
+          secondary: '#c8ffe8',
+          duration: 0.34
+        });
+        this.emitBurst(ev.x, ev.y, 14, 90, 280, 4, 8, 0.18, 0.34, ['#2ef5a8', '#0d8c60', '#c8ffe8'], 'spark');
+        break;
+
+      case 'thresh_r_box':
+        this.addShake(4.5);
+        this.pushEffect({
+          kind: 'thresh_r_box',
+          x: ev.x,
+          y: ev.y,
+          radius: ev.radius ?? 275,
+          color: '#2ef5a8',
+          secondary: '#0d8c60',
+          duration: 0.52
+        });
+        this.emitBurst(ev.x, ev.y, 20, 90, 290, 4, 9, 0.25, 0.5, ['#2ef5a8', '#b8ffe0', '#0a6e4c'], 'star');
+        break;
+
+      case 'plate_break':
+        this.addShake(3.5);
+        this.pushEffect({
+          kind: 'plate_break',
+          x: ev.x,
+          y: ev.y,
+          color: '#ffd24d',
+          secondary: '#fff6c2',
+          duration: 0.5
+        });
+        this.emitBurst(ev.x, ev.y, 18, 100, 320, 4, 9, 0.28, 0.55, ['#ffd24d', '#f5a623', '#fff6c2'], 'spark');
+        break;
     }
   }
 
   public update(dtSec: number): void {
     const dt = Math.min(0.05, Math.max(0.001, dtSec));
+    if (this.shakeIntensity > 0) {
+      this.shakeIntensity *= Math.pow(0.015, dt);
+      if (this.shakeIntensity < 0.15) this.shakeIntensity = 0;
+    }
 
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const e = this.effects[i]!;
@@ -723,6 +926,132 @@ export class VfxSystem {
         g.addColorStop(1, 'rgba(255,224,102,0)');
         ctx.fillStyle = g;
         ctx.fillRect(e.x - 40, e.y - 240, 80, 260);
+      } else if (e.kind === 'zhonya_stasis' || e.kind === 'ga_revive') {
+        const rad = 28 + easeOutCubic(t) * (e.kind === 'ga_revive' ? 110 : 72);
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = (e.kind === 'ga_revive' ? 10 : 6) * inv + 2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+        if (e.kind === 'ga_revive') {
+          ctx.fillStyle = `rgba(255,232,120,${inv * 0.45})`;
+          ctx.beginPath();
+          ctx.ellipse(e.x - 42 - t * 22, e.y - 18, 36, 12, -0.45, 0, Math.PI * 2);
+          ctx.ellipse(e.x + 42 + t * 22, e.y - 18, 36, 12, 0.45, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (e.kind === 'darius_q_swing') {
+        const rad = e.radius ?? 310;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 34 * inv + 6;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.88, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = e.secondary;
+        ctx.lineWidth = 6 * inv;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.96, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'darius_e_pull') {
+        const ang = Math.atan2(e.dirY ?? 0, e.dirX ?? 1);
+        ctx.translate(e.x, e.y);
+        ctx.rotate(ang);
+        ctx.globalAlpha = inv;
+        ctx.fillStyle = `rgba(255,60,60,${inv * 0.3})`;
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, 390, -0.48, 0.48); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 10 * inv;
+        ctx.beginPath(); ctx.arc(0, 0, 380 * (1 - t * 0.55), -0.48, 0.48); ctx.stroke();
+      } else if (e.kind === 'darius_r_dunk') {
+        const impact = Math.min(1, t / 0.25);
+        const rad = 24 + easeOutCubic(t) * 165;
+        ctx.globalAlpha = inv;
+        const g = ctx.createLinearGradient(e.x - 45, e.y, e.x + 45, e.y);
+        g.addColorStop(0, 'rgba(220,20,20,0)');
+        g.addColorStop(0.5, `rgba(255,60,40,${inv * 0.72})`);
+        g.addColorStop(1, 'rgba(220,20,20,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(e.x - 45, e.y - 300 * (1 - impact * 0.3), 90, 320);
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 12 * inv + 2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'yi_q_alpha' && e.toX !== undefined && e.toY !== undefined) {
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 10 * inv + 2;
+        ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.toX, e.toY); ctx.stroke();
+        ctx.strokeStyle = e.secondary;
+        ctx.lineWidth = 4 * inv;
+        ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.toX, e.toY); ctx.stroke();
+      } else if (e.kind === 'yasuo_q_thrust') {
+        const ang = Math.atan2(e.dirY ?? 0, e.dirX ?? 1);
+        ctx.translate(e.x, e.y);
+        ctx.rotate(ang);
+        ctx.globalAlpha = inv;
+        const len = 340 * (0.45 + 0.55 * easeOutCubic(t));
+        ctx.fillStyle = e.color;
+        ctx.beginPath(); ctx.moveTo(10, -14 * inv); ctx.lineTo(len, 0); ctx.lineTo(10, 14 * inv); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = e.secondary;
+        ctx.lineWidth = 4 * inv;
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len, 0); ctx.stroke();
+      } else if (e.kind === 'yasuo_q_circle') {
+        const rad = (e.radius ?? 220) * (0.3 + 0.7 * easeOutCubic(t));
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 14 * inv + 2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, t * 4, t * 4 + Math.PI * 1.75); ctx.stroke();
+      } else if (e.kind === 'yasuo_r_slashes') {
+        ctx.translate(e.x, e.y);
+        ctx.globalAlpha = inv;
+        for (let i = 0; i < 6; i++) {
+          const a = i * 1.05 + t * 5;
+          ctx.strokeStyle = i % 2 === 0 ? e.color : e.secondary;
+          ctx.lineWidth = 6 * inv + 1;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * -95, Math.sin(a) * -95);
+          ctx.lineTo(Math.cos(a) * 95, Math.sin(a) * 95);
+          ctx.stroke();
+        }
+      } else if (e.kind === 'jinx_r_boom') {
+        const rad = (e.radius ?? 280) * (0.18 + 0.9 * easeOutCubic(t));
+        const grad = ctx.createRadialGradient(e.x, e.y, 12, e.x, e.y, rad);
+        grad.addColorStop(0, `rgba(255,255,255,${inv * 0.9})`);
+        grad.addColorStop(0.35, `rgba(255,78,184,${inv * 0.7})`);
+        grad.addColorStop(0.75, `rgba(78,242,255,${inv * 0.45})`);
+        grad.addColorStop(1, 'rgba(78,242,255,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = `rgba(255,245,156,${inv})`;
+        ctx.lineWidth = 8 * inv + 1;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad * 0.92, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'thresh_e_flay') {
+        const ang = Math.atan2(e.dirY ?? 0, e.dirX ?? 1);
+        ctx.translate(e.x, e.y);
+        ctx.rotate(ang);
+        ctx.globalAlpha = inv;
+        const shift = -130 + t * 260;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 14 * inv + 2;
+        ctx.beginPath(); ctx.moveTo(shift, -110); ctx.lineTo(shift, 110); ctx.stroke();
+        ctx.strokeStyle = e.secondary;
+        ctx.lineWidth = 5 * inv;
+        ctx.beginPath(); ctx.moveTo(shift + 12, -95); ctx.lineTo(shift + 12, 95); ctx.stroke();
+      } else if (e.kind === 'thresh_r_box') {
+        const rad = (e.radius ?? 275) * (0.55 + 0.45 * easeOutCubic(t));
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 8 * inv + 2;
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const a = (i * Math.PI * 2) / 5 - Math.PI / 2;
+          const px = e.x + Math.cos(a) * rad;
+          const py = e.y + Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      } else if (e.kind === 'plate_break') {
+        const rad = 18 + easeOutCubic(t) * 78;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 7 * inv + 1;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
       }
 
       ctx.restore();

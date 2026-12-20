@@ -1,4 +1,5 @@
 import type {
+  BotDifficulty,
   C2SMessage,
   ChampionId,
   PlayerCommand,
@@ -9,7 +10,7 @@ import type {
   SummonerSpellId,
   Team
 } from '@glasswake/shared';
-import type { IGameTransport, PlayerStatusMsg, TransportMeta } from './transport.js';
+import type { ChatMsg, IGameTransport, PlayerStatusMsg, TransportMeta } from './transport.js';
 
 interface Interp {
   px: number;
@@ -25,6 +26,8 @@ export class WebSocketRiftTransport implements IGameTransport {
   public onPlayerStatus: ((st: PlayerStatusMsg) => void) | null = null;
   public onError: ((msg: string) => void) | null = null;
   public onReconnecting: ((active: boolean) => void) | null = null;
+  public onChat: ((msg: ChatMsg) => void) | null = null;
+  public pingMs = 0;
 
   private ws: WebSocket | null = null;
   private disposed = false;
@@ -34,8 +37,10 @@ export class WebSocketRiftTransport implements IGameTransport {
   private team: Team = 'blue';
   private champion: ChampionId = 'ahri';
   private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
   private reconnecting = false;
   private lastSnapAt = 0;
+  private lastFullSnap: RiftSnapshot | null = null;
   private champPos = new Map<number, Interp>();
   private minionPos = new Map<number, Interp>();
   private visHandler: () => void;
@@ -49,12 +54,31 @@ export class WebSocketRiftTransport implements IGameTransport {
     document.addEventListener('visibilitychange', this.visHandler);
   }
 
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    const sendPing = () => {
+      if (this.ws?.readyState === WebSocket.OPEN && !this.reconnecting) {
+        this.sendRaw({ type: 'net_ping', clientTime: performance.now() });
+      }
+    };
+    sendPing();
+    this.pingTimer = window.setInterval(sendPing, 2000);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
   private connect(onOpen: () => void): void {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => {
       if (this.disposed) return ws.close();
+      this.startPingLoop();
       onOpen();
     };
     ws.onmessage = (ev) => {
@@ -68,6 +92,7 @@ export class WebSocketRiftTransport implements IGameTransport {
       this.handle(msg);
     };
     ws.onclose = () => {
+      this.stopPingLoop();
       if (this.disposed || !this.roomCode || !this.token) return;
       if (!this.reconnecting) {
         this.reconnecting = true;
@@ -89,6 +114,15 @@ export class WebSocketRiftTransport implements IGameTransport {
   }
 
   private handle(msg: S2CMessage): void {
+    if (msg.type === 'net_pong') {
+      this.pingMs = Math.max(0, Math.round(performance.now() - msg.clientTime));
+      return;
+    }
+    if (msg.type === 'chat') {
+      this.onChat?.(msg);
+      return;
+    }
+
     // The socket can open well before the restored room or match is ready.
     if (this.reconnecting && (msg.type === 'room_joined' || msg.type === 'snapshot')) {
       this.reconnecting = false;
@@ -109,15 +143,35 @@ export class WebSocketRiftTransport implements IGameTransport {
       this.champion = msg.room.slots[msg.slot]?.champion ?? this.champion;
       this.champPos.clear();
       this.minionPos.clear();
+      this.lastFullSnap = null;
       this.onMatchStarted?.(this.getMeta());
     } else if (msg.type === 'snapshot') {
       if (msg.snapshot.resetInterpolation) {
         this.champPos.clear();
         this.minionPos.clear();
       }
+      this.lastFullSnap = msg.snapshot;
       this.recordInterp(msg.snapshot);
       this.lastSnapAt = performance.now();
       this.onSnapshot?.(msg.snapshot);
+    } else if (msg.type === 'snapshot_delta') {
+      if (!this.lastFullSnap) {
+        this.sendRaw({ type: 'request_snapshot' });
+        return;
+      }
+      const merged: RiftSnapshot = {
+        ...this.lastFullSnap,
+        ...msg.delta,
+        structures: msg.delta.structures ?? this.lastFullSnap.structures,
+        monsters: msg.delta.monsters ?? this.lastFullSnap.monsters,
+        wards: msg.delta.wards ?? this.lastFullSnap.wards,
+        pings: msg.delta.pings ?? this.lastFullSnap.pings,
+        souls: msg.delta.souls ?? this.lastFullSnap.souls
+      };
+      this.lastFullSnap = merged;
+      this.recordInterp(merged);
+      this.lastSnapAt = performance.now();
+      this.onSnapshot?.(merged);
     } else if (msg.type === 'player_status') {
       this.onPlayerStatus?.(msg);
     } else if (msg.type === 'error') {
@@ -150,9 +204,12 @@ export class WebSocketRiftTransport implements IGameTransport {
     champion: ChampionId,
     playerName: string,
     spellD?: SummonerSpellId,
-    spellF?: SummonerSpellId
+    spellF?: SummonerSpellId,
+    botDifficulty?: BotDifficulty
   ): void {
-    this.connect(() => this.sendRaw({ type: 'create_room', team, champion, playerName, spellD, spellF }));
+    this.connect(() =>
+      this.sendRaw({ type: 'create_room', team, champion, playerName, spellD, spellF, botDifficulty })
+    );
   }
 
   public joinRoom(
@@ -185,12 +242,28 @@ export class WebSocketRiftTransport implements IGameTransport {
     this.sendRaw({ type: 'update_slot', ...patch });
   }
 
+  public setReady(ready: boolean): void {
+    this.sendRaw({ type: 'set_ready', ready });
+  }
+
+  public setDifficulty(botDifficulty: BotDifficulty): void {
+    this.sendRaw({ type: 'set_difficulty', botDifficulty });
+  }
+
+  public sendChat(text: string, all = false): void {
+    this.sendRaw({ type: 'chat', text, all });
+  }
+
   public startMatch(): void {
     this.sendRaw({ type: 'start_match' });
   }
 
   public getMeta(): TransportMeta {
     return { mode: 'mp', slot: this.slot, team: this.team, champion: this.champion, paused: false };
+  }
+
+  public getPingMs(): number {
+    return this.pingMs;
   }
 
   public sendCommand(cmd: Omit<PlayerCommand, 'slot'>): void {
@@ -203,6 +276,7 @@ export class WebSocketRiftTransport implements IGameTransport {
 
   public dispose(): void {
     this.disposed = true;
+    this.stopPingLoop();
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     document.removeEventListener('visibilitychange', this.visHandler);
     if (this.ws) {

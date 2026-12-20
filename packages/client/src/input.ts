@@ -38,6 +38,7 @@ export class InputController {
   public markers: GroundMarker[] = [];
   public pingWheel: PingWheelState | null = null;
 
+  public onOpenChat: (() => void) | null = null;
   private canvas: HTMLCanvasElement;
   private camera: Camera;
   private active = false;
@@ -253,9 +254,21 @@ export class InputController {
     }
   }
 
+  private isTypingInInput(): boolean {
+    const tag = document.activeElement?.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA';
+  }
+
   private onKeyDown(e: KeyboardEvent): void {
     if (!this.active) return;
     const k = e.key.toLowerCase();
+
+    if (this.isTypingInInput()) return;
+    if (k === 'enter') {
+      e.preventDefault();
+      this.onOpenChat?.();
+      return;
+    }
 
     if (k === 'tab') {
       e.preventDefault();
@@ -281,7 +294,15 @@ export class InputController {
     if (k === 'y') { this.onToggleLock(); return; }
     if (k === 'p') { this.onToggleShop(); return; }
     if (k === 'b') { this.emit('recall'); return; }
-    if (k === '4') { this.emit('ward', { x: this.mouseWorldX, y: this.mouseWorldY }); return; }
+    if (k === '4' && !e.shiftKey) { this.emit('ward', { x: this.mouseWorldX, y: this.mouseWorldY }); return; }
+    if (k === '1' || k === '2' || k === '3' || k === '5' || k === '6') {
+      this.emit('use_item', { itemSlot: Number(k) - 1, x: this.mouseWorldX, y: this.mouseWorldY });
+      return;
+    }
+    if (k === '4' && e.shiftKey) {
+      this.emit('use_item', { itemSlot: 3, x: this.mouseWorldX, y: this.mouseWorldY });
+      return;
+    }
     if (k === 's') { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
     if (k === 'a') { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
     if (k === 'g') { this.openPingWheel('key', this.mouseClientX, this.mouseClientY, 'danger'); return; }
@@ -305,6 +326,7 @@ export class InputController {
   }
 
   private onKeyUp(e: KeyboardEvent): void {
+    if (this.isTypingInInput()) return;
     const k = e.key.toLowerCase();
     if (k === ' ') this.spaceHeld = false;
     if (k === 'tab') this.tabHeld = false;

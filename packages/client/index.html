@@ -42,7 +42,7 @@
           </div>
 
           <div class="section-row">
-            <label class="field-label">Select Champion (5 Popular Heroes)</label>
+            <label class="field-label">Select Champion (10 Iconic Heroes — 2 per Role)</label>
             <div class="champ-grid" id="champ-select"></div>
           </div>
 
@@ -61,10 +61,22 @@
               </div>
             </div>
             <div>
-              <label class="field-label">Cast Mode</label>
-              <div class="segmented" id="cast-select">
-                <button data-cast="quick" class="seg-btn active">Quick Cast</button>
-                <button data-cast="indicator" class="seg-btn">With Indicator</button>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <div>
+                  <label class="field-label">Cast Mode</label>
+                  <div class="segmented" id="cast-select">
+                    <button data-cast="quick" class="seg-btn active">Quick</button>
+                    <button data-cast="indicator" class="seg-btn">Indic</button>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label">Bot Difficulty</label>
+                  <div class="segmented three-col" id="diff-select">
+                    <button data-diff="easy" class="seg-btn">Easy</button>
+                    <button data-diff="normal" class="seg-btn active">Norm</button>
+                    <button data-diff="hard" class="seg-btn">Hard</button>
+                  </div>
+                </div>
               </div>
               <div id="mp-name-wrap" class="hidden" style="margin-top:8px;">
                 <label class="field-label" for="player-name-input">Summoner Name</label>
@@ -109,6 +121,13 @@
             <label>F
               <select id="lobby-f-select" class="lobby-select"></select>
             </label>
+            <label>Bots
+              <select id="lobby-diff-select" class="lobby-select">
+                <option value="easy">Easy</option>
+                <option value="normal" selected>Normal</option>
+                <option value="hard">Hard</option>
+              </select>
+            </label>
           </div>
           <div class="lobby-teams">
             <div>
@@ -121,6 +140,7 @@
             </div>
           </div>
           <div class="actions">
+            <button id="lobby-ready-btn" class="secondary-btn">Ready</button>
             <button id="start-mp-btn" class="primary-btn">Start 5v5 (Fill Empty with Bots)</button>
             <button id="leave-room-btn" class="secondary-btn">Leave</button>
           </div>
@@ -133,7 +153,9 @@
           <span><b>Ctrl+Q/W/E/R</b> Level Up</span>
           <span><b>D/F</b> Summoner Spells</span>
           <span><b>Alt+Click / G</b> Ping Wheel</span>
+          <span><b>1–6</b> Active Items</span>
           <span><b>4</b> Ward</span>
+          <span><b>Enter</b> Chat</span>
           <span><b>B</b> Recall</span>
           <span><b>P</b> Shop</span>
           <span><b>Tab</b> Scoreboard</span>
@@ -156,6 +178,7 @@
         <span id="hud-clock">0:00</span>
         <span class="hud-sep">|</span>
         <span id="hud-fps" class="fps-pill">60 FPS</span>
+        <span id="hud-ping" class="ping-pill">LOCAL</span>
         <button id="hud-lock-btn" class="tool-btn" title="Camera Lock (Y)">Cam: Free</button>
         <button id="hud-cast-btn" class="tool-btn" title="Toggle Cast Mode">Quick</button>
         <button id="hud-mute-btn" class="tool-btn">SFX</button>
@@ -186,6 +209,12 @@
       <div id="kill-feed" class="kill-feed"></div>
       <div id="status-banner" class="status-banner hidden"></div>
       <div id="respawn-banner" class="respawn-banner hidden">RESPAWNING IN <span id="respawn-sec">0</span>s</div>
+
+      <!-- In-Game Chat Overlay (Enter to type, /all for all-chat) -->
+      <div id="chat-box" class="chat-box">
+        <div id="chat-log" class="chat-log"></div>
+        <input id="chat-input" class="chat-input hidden" type="text" maxlength="140" placeholder="Press Enter to send (/all for global)..." />
+      </div>
 
       <!-- Bottom-center Champion Console -->
       <div class="hud-bottom">
@@ -290,18 +319,25 @@
           <div class="shop-tabs" id="shop-tabs">
             <button data-cat="rec" class="tab-btn active">Recommended</button>
             <button data-cat="starter" class="tab-btn">Starters</button>
+            <button data-cat="component" class="tab-btn">Components</button>
             <button data-cat="boots" class="tab-btn">Boots</button>
             <button data-cat="ad" class="tab-btn">AD / Crit</button>
             <button data-cat="ap" class="tab-btn">AP</button>
             <button data-cat="tank" class="tab-btn">Tank</button>
+            <button data-cat="all" class="tab-btn">All</button>
           </div>
           <div id="shop-items" class="shop-grid"></div>
+          <div class="shop-footer">
+            <span class="shop-footer-hint">Upgrades auto-deduct owned components (even at 6/6 slots) · Right-click inventory to sell</span>
+            <button id="shop-undo-btn" class="mini-btn" disabled>Undo</button>
+          </div>
         </div>
       </div>
 
       <!-- Tab 5v5 Scoreboard -->
       <div id="scoreboard-modal" class="modal hidden">
         <div class="modal-card sb-card">
+          <div class="sb-objectives" id="sb-objectives"></div>
           <div class="sb-header">
             <span class="blue">BLUE TEAM</span>
             <span id="sb-score">0 — 0</span>

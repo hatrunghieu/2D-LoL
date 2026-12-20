@@ -7,10 +7,15 @@ const ASSETS_ROOT = path.resolve(__dirname, '../packages/client/public/assets');
 
 const CHAMPIONS = [
   { id: 'garen', ddId: 'Garen' },
+  { id: 'darius', ddId: 'Darius' },
   { id: 'lee_sin', ddId: 'LeeSin' },
+  { id: 'master_yi', ddId: 'MasterYi' },
   { id: 'ahri', ddId: 'Ahri' },
+  { id: 'yasuo', ddId: 'Yasuo' },
   { id: 'ezreal', ddId: 'Ezreal' },
-  { id: 'lux', ddId: 'Lux' }
+  { id: 'jinx', ddId: 'Jinx' },
+  { id: 'lux', ddId: 'Lux' },
+  { id: 'thresh', ddId: 'Thresh' }
 ];
 
 const SUMMONERS = [
@@ -27,6 +32,21 @@ const ITEMS = {
   dorans_ring: 1056,
   dorans_shield: 1054,
   health_potion: 2003,
+  control_ward: 2055,
+  // Components
+  long_sword: 1036,
+  amp_tome: 1052,
+  ruby_crystal: 1028,
+  cloth_armor: 1029,
+  null_mantle: 1033,
+  dagger: 1042,
+  pickaxe: 1037,
+  bf_sword: 1038,
+  large_rod: 1058,
+  sheen: 3057,
+  lost_chapter: 3802,
+  warhammer: 3133,
+  // Boots
   boots: 1001,
   berserkers: 3006,
   sorcerers: 3020,
@@ -41,9 +61,13 @@ const ITEMS = {
   essence_reaver: 3508,
   rapid_firecannon: 3094,
   deaths_dance: 6333,
+  botrk: 3153,
+  guardian_angel: 3026,
   ludens: 6655,
   rabadons: 3089,
   void_staff: 3135,
+  zhonyas: 3157,
+  banshees: 3102,
   liandrys: 6653,
   rylais: 3116,
   sunfire: 3068,

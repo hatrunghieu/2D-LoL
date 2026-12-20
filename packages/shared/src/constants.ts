@@ -28,20 +28,57 @@ export interface Vec2 {
 export type Team = 'blue' | 'red';
 export type Role = 'top' | 'jungle' | 'mid' | 'adc' | 'support';
 export type Lane = 'top' | 'mid' | 'bot';
-export type ChampionId = 'garen' | 'lee_sin' | 'ahri' | 'ezreal' | 'lux';
+export type ChampionId =
+  | 'garen'
+  | 'darius'
+  | 'lee_sin'
+  | 'master_yi'
+  | 'ahri'
+  | 'yasuo'
+  | 'ezreal'
+  | 'jinx'
+  | 'lux'
+  | 'thresh';
 export type SummonerSpellId = 'flash' | 'ignite' | 'heal' | 'exhaust' | 'smite' | 'ghost';
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
+export type DragonElement = 'infernal' | 'mountain' | 'ocean' | 'cloud';
 export type SlotId = number; // 0..4 Blue, 5..9 Red
 
-export const ALL_CHAMPIONS: readonly ChampionId[] = ['garen', 'lee_sin', 'ahri', 'ezreal', 'lux'];
+export const ALL_CHAMPIONS: readonly ChampionId[] = [
+  'garen',
+  'darius',
+  'lee_sin',
+  'master_yi',
+  'ahri',
+  'yasuo',
+  'ezreal',
+  'jinx',
+  'lux',
+  'thresh'
+];
 export const ALL_ROLES: readonly Role[] = ['top', 'jungle', 'mid', 'adc', 'support'];
 export const ALL_SUMMONER_SPELLS: readonly SummonerSpellId[] = ['flash', 'ignite', 'heal', 'exhaust', 'smite', 'ghost'];
+export const ALL_DRAGON_ELEMENTS: readonly DragonElement[] = ['infernal', 'mountain', 'ocean', 'cloud'];
 
 export const ROLE_BY_CHAMPION: Readonly<Record<ChampionId, Role>> = {
   garen: 'top',
+  darius: 'top',
   lee_sin: 'jungle',
+  master_yi: 'jungle',
   ahri: 'mid',
+  yasuo: 'mid',
   ezreal: 'adc',
-  lux: 'support'
+  jinx: 'adc',
+  lux: 'support',
+  thresh: 'support'
+};
+
+export const CHAMPIONS_BY_ROLE: Readonly<Record<Role, readonly [ChampionId, ChampionId]>> = {
+  top: ['garen', 'darius'],
+  jungle: ['lee_sin', 'master_yi'],
+  mid: ['ahri', 'yasuo'],
+  adc: ['ezreal', 'jinx'],
+  support: ['lux', 'thresh']
 };
 
 export const CHAMPION_BY_ROLE: Readonly<Record<Role, ChampionId>> = {
@@ -123,6 +160,9 @@ export const TURRET_PERIOD_TICKS = 28;
 export const TURRET_AGGRO_TICKS = 75;
 export const TURRET_BOLT_SPEED = 1100;
 export const BACKDOOR_GRACE_TICKS = 3 * TICK_RATE; // 3s grace after last minion dies
+export const TURRET_PLATING_END_TICK = 14 * 60 * TICK_RATE; // 14:00
+export const TURRET_PLATE_GOLD = 120;
+export const TURRET_PLATE_COUNT = 5;
 export const INHIB_RADIUS = 48;
 export const NEXUS_RADIUS = 72;
 

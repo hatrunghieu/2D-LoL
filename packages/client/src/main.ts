@@ -2,6 +2,8 @@ import {
   ALL_CHAMPIONS,
   ALL_SUMMONER_SPELLS,
   CHAMPION_SPECS,
+  CHAMPIONS_BY_ROLE,
+  computePurchasePlan,
   FOUNTAIN_SHOP_RADIUS,
   getTeamFountain,
   ITEM_BY_ID,
@@ -10,6 +12,7 @@ import {
   SUMMONER_SPELLS,
   TICK_RATE,
   type AbilityKey,
+  type BotDifficulty,
   type ChampionId,
   type RiftSnapshot,
   type RoomStateInfo,
@@ -41,6 +44,8 @@ let hudSpellsLoaded = '';
 let mode: 'solo' | 'practice' | 'mp' = 'solo';
 let selectedTeam: Team = 'blue';
 let selectedChamp: ChampionId = 'ahri';
+let selectedDifficulty: BotDifficulty = 'normal';
+let lobbyReady = false;
 let selectedSpellD: SummonerSpellId = CHAMPION_SPECS.ahri.defaultD;
 let selectedSpellF: SummonerSpellId = CHAMPION_SPECS.ahri.defaultF;
 let shopOpen = false;
@@ -67,7 +72,12 @@ const input = new InputController(
 function buildChampGrid(): void {
   const grid = $('champ-select');
   grid.innerHTML = '';
-  for (const cid of ALL_CHAMPIONS) {
+  // 2 rows × 5 columns grouped by role: Top, Jungle, Mid, ADC, Support
+  const ordered: ChampionId[] = [
+    CHAMPIONS_BY_ROLE.top[0], CHAMPIONS_BY_ROLE.jungle[0], CHAMPIONS_BY_ROLE.mid[0], CHAMPIONS_BY_ROLE.adc[0], CHAMPIONS_BY_ROLE.support[0],
+    CHAMPIONS_BY_ROLE.top[1], CHAMPIONS_BY_ROLE.jungle[1], CHAMPIONS_BY_ROLE.mid[1], CHAMPIONS_BY_ROLE.adc[1], CHAMPIONS_BY_ROLE.support[1]
+  ];
+  for (const cid of ordered) {
     const spec = CHAMPION_SPECS[cid];
     const btn = document.createElement('button');
     btn.className = `champ-card${cid === selectedChamp ? ' active' : ''}`;
@@ -176,6 +186,56 @@ function toggleShop(force?: boolean): void {
   if (shopOpen) renderShop();
 }
 
+function pushChatMessage(sender: string, team: Team, text: string, all: boolean): void {
+  const log = $('chat-log');
+  const row = document.createElement('div');
+  row.className = `chat-msg ${team}`;
+  const prefix = all ? '<span class="chat-all">[ALL]</span>' : '';
+  const nameSpan = document.createElement('b');
+  nameSpan.style.color = team === 'blue' ? '#70c0ff' : '#ff8c85';
+  nameSpan.textContent = `${sender}: `;
+  row.innerHTML = prefix;
+  row.appendChild(nameSpan);
+  row.appendChild(document.createTextNode(text));
+  log.appendChild(row);
+  while (log.children.length > 8) log.firstElementChild?.remove();
+  setTimeout(() => { row.style.opacity = '0.35'; }, 12000);
+}
+
+input.onOpenChat = () => {
+  const ci = $<HTMLInputElement>('chat-input');
+  ci.classList.remove('hidden');
+  ci.focus();
+};
+
+$<HTMLInputElement>('chat-input').addEventListener('keydown', (e) => {
+  const ci = e.currentTarget as HTMLInputElement;
+  e.stopPropagation();
+  if (e.key === 'Escape') {
+    ci.value = '';
+    ci.blur();
+    ci.classList.add('hidden');
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const raw = ci.value.trim();
+    ci.value = '';
+    ci.blur();
+    ci.classList.add('hidden');
+    if (!raw) return;
+    const isAll = raw.toLowerCase().startsWith('/all ');
+    const text = isAll ? raw.slice(5).trim() : raw;
+    if (!text) return;
+    if (transport instanceof WebSocketRiftTransport) {
+      transport.sendChat(text, isAll);
+    } else {
+      const meta = transport?.getMeta();
+      pushChatMessage('You', meta?.team ?? selectedTeam, text, isAll);
+    }
+  }
+});
+
 function renderShop(): void {
   const grid = $('shop-items');
   const myTeam = transport?.getMeta().team ?? selectedTeam;
@@ -184,18 +244,33 @@ function renderShop(): void {
   $('shop-gold').textContent = `${Math.floor(me.gold)}g`;
   const f = getTeamFountain(myTeam);
   const inFountain = !me.alive || Math.hypot(me.x - f.x, me.y - f.y) <= FOUNTAIN_SHOP_RADIUS;
-  $('shop-note').textContent = inFountain ? 'Click item to buy · Right-click inventory to sell' : 'Return to Fountain (B) to buy/sell';
+  $('shop-note').textContent = inFountain ? 'Click item to buy · Auto-combines components · Right-click inv to sell' : 'Return to Fountain (B) to buy/sell';
+  const undoBtn = $<HTMLButtonElement>('shop-undo-btn');
+  undoBtn.disabled = !me.canUndoShop || !inFountain;
 
   const list =
     shopCat === 'rec'
       ? RECOMMENDED_ITEMS[me.champion].map((id) => ITEM_BY_ID[id]!).filter(Boolean)
-      : ITEMS.filter((i) => i.category === shopCat);
+      : shopCat === 'all'
+        ? ITEMS
+        : ITEMS.filter((i) => i.category === shopCat);
 
   grid.innerHTML = '';
   for (const item of list) {
-    const owned = !item.consumableHeal && me.items.includes(item.id);
+    const plan = computePurchasePlan(me.items, item.id);
+    const owned = !item.consumableHeal && me.items.includes(item.id) && !plan.ok && plan.reason === 'Already owned';
+    const cantAfford = me.gold < plan.cost;
+    const blocked = !plan.ok || cantAfford || !inFountain;
     const btn = document.createElement('button');
-    btn.className = `item-card${me.gold < item.cost || !inFountain ? ' unaffordable' : ''}`;
+    btn.className = `item-card${blocked ? ' unaffordable' : ''}`;
+    btn.title = !inFountain
+      ? 'Return to Fountain (B) to buy'
+      : !plan.ok
+        ? plan.reason ?? 'Unavailable'
+        : cantAfford
+          ? `Need ${Math.ceil(plan.cost - me.gold)} more gold`
+          : item.passiveDesc ?? `Buy ${item.name}`;
+
     const pctKeys = new Set(['attackSpeed', 'critChance', 'lifeSteal', 'tenacity', 'armorPenPct', 'magicPenPct']);
     const statsStr = Object.entries(item.stats)
       .map(([k, v]) => {
@@ -203,11 +278,18 @@ function renderShop(): void {
         return `+${v} ${k.replace(/Flat$/, '').toUpperCase()}`;
       })
       .join(' · ');
+    const discountHtml = plan.discount > 0 ? `<span class="item-discount">-${plan.discount}g</span>` : '';
+    const recipeHtml = item.recipe?.length
+      ? `<div class="item-recipe-row">${item.recipe
+          .map((cid) => `<img class="item-recipe-mini ${me.items.includes(cid) ? 'owned' : 'missing'}" src="${itemIconUrl(cid)}" title="${ITEM_BY_ID[cid]?.name ?? cid}" alt="" />`)
+          .join('')}</div>`
+      : '';
     btn.innerHTML = `
       <img class="item-card-icon" src="${itemIconUrl(item.id)}" alt="" onerror="this.style.display='none'" />
       <div class="item-card-body">
-        <div class="item-title"><span>${item.name}${owned ? ' ✓' : ''}</span><span style="color:#f0d38c;">${item.cost}g</span></div>
+        <div class="item-title"><span>${item.name}${owned ? ' ✓' : ''}</span><span style="color:#f0d38c;">${plan.cost}g${discountHtml}</span></div>
         <div class="item-stats">${statsStr || item.passiveDesc || ''}</div>
+        ${recipeHtml}
       </div>
     `;
     btn.addEventListener('click', () => {
@@ -236,6 +318,10 @@ function wireTransport(t: IGameTransport): void {
     };
   }
 
+  t.onChat = (msg) => {
+    pushChatMessage(msg.sender, msg.team, msg.text, msg.all);
+  };
+
   t.onMatchStarted = (meta) => {
     inGame = true;
     resultShown = false;
@@ -245,6 +331,7 @@ function wireTransport(t: IGameTransport): void {
     $('hud').classList.remove('hidden');
     $('shop-modal').classList.add('hidden');
     $('kill-feed').innerHTML = '';
+    $('chat-log').innerHTML = '';
     renderer.clearVfx();
     hudChampLoaded = null;
     hudSpellsLoaded = '';
@@ -432,11 +519,21 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   me.items.forEach((id, idx) => {
     const cell = document.createElement('div');
     cell.className = `inv-slot${id ? ' filled' : ''}`;
+    const keyTag = `<span class="inv-key">${idx + 1}</span>`;
     if (id) {
-      const itemName = ITEM_BY_ID[id]?.name ?? id;
-      cell.innerHTML = `<img class="inv-icon" src="${itemIconUrl(id)}" alt="${itemName}" onerror="this.remove();this.parentElement.textContent='${itemName.slice(0, 5)}'" />`;
-      cell.title = `${itemName} (Right-click in fountain to sell)`;
+      const spec = ITEM_BY_ID[id];
+      const itemName = spec?.name ?? id;
+      const cdHtml =
+        id === 'zhonyas' && me.zhonyaCd > 0
+          ? `<div class="cd-mask">${Math.ceil(me.zhonyaCd / TICK_RATE)}</div>`
+          : '';
+      cell.innerHTML = `${keyTag}<img class="inv-icon" src="${itemIconUrl(id)}" alt="${itemName}" onerror="this.remove();" />${cdHtml}`;
+      cell.title = `${itemName}${spec?.activeEffect ? ` [${idx + 1} Use]` : ''} (Right-click in fountain to sell)`;
+      cell.addEventListener('click', () => {
+        if (spec?.activeEffect) input.emit('use_item', { itemSlot: idx, x: input.mouseWorldX, y: input.mouseWorldY });
+      });
     } else {
+      cell.innerHTML = keyTag;
       cell.title = 'Empty slot';
     }
     cell.addEventListener('contextmenu', (e) => {
@@ -460,6 +557,26 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
 
 function renderScoreboard(snap: RiftSnapshot): void {
   $('sb-score').textContent = `${snap.blueKills} — ${snap.redKills}`;
+  const objEl = $('sb-objectives');
+  const fmtTimer = (targetTick?: number) => {
+    if (!targetTick || targetTick <= snap.tick) return 'ALIVE';
+    return formatClock(targetTick - snap.tick);
+  };
+  const blueDrakes = (snap.blueDragonElements ?? [])
+    .map((el) => `<span class="drake-pip ${el}">${el.slice(0, 3)}</span>`)
+    .join('') || '<span style="color:#6d8090">No Drakes</span>';
+  const redDrakes = (snap.redDragonElements ?? [])
+    .map((el) => `<span class="drake-pip ${el}">${el.slice(0, 3)}</span>`)
+    .join('') || '<span style="color:#6d8090">No Drakes</span>';
+  const nextEl = snap.nextDragonElement ?? 'infernal';
+  objEl.innerHTML = `
+    <div>${blueDrakes}</div>
+    <div style="text-align:center;">
+      <span class="drake-pip ${nextEl}">${nextEl}</span> ${fmtTimer(snap.dragonRespawnTick)}
+      &nbsp;·&nbsp; <span style="color:#c88eff">BARON</span> ${fmtTimer(snap.baronRespawnTick)}
+    </div>
+    <div>${redDrakes}</div>
+  `;
   const renderSide = (team: Team, elId: string) => {
     const el = $(elId);
     el.innerHTML = '';
@@ -485,6 +602,11 @@ function renderLobby(room: RoomStateInfo): void {
     $<HTMLSelectElement>('lobby-champ-select').value = me.champion;
     $<HTMLSelectElement>('lobby-d-select').value = me.spellD;
     $<HTMLSelectElement>('lobby-f-select').value = me.spellF;
+    lobbyReady = Boolean(me.ready);
+    $('lobby-ready-btn').textContent = lobbyReady ? 'Unready' : 'Ready';
+  }
+  if (room.botDifficulty) {
+    $<HTMLSelectElement>('lobby-diff-select').value = room.botDifficulty;
   }
   const blueEl = $('lobby-blue');
   const redEl = $('lobby-red');
@@ -495,8 +617,15 @@ function renderLobby(room: RoomStateInfo): void {
     row.className = 'lobby-slot';
     const dImg = `<img class="mini-avatar" style="width:16px;height:16px;border-radius:3px;" src="${summonerIconUrl(s.spellD)}" title="${SUMMONER_SPELLS[s.spellD].name}" />`;
     const fImg = `<img class="mini-avatar" style="width:16px;height:16px;border-radius:3px;" src="${summonerIconUrl(s.spellF)}" title="${SUMMONER_SPELLS[s.spellF].name}" />`;
+    const badge = s.isBot
+      ? ''
+      : s.ready
+        ? '<span class="ready-badge">READY</span>'
+        : '<span class="not-ready-badge">...</span>';
     row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(s.champion)}" alt="" /><span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span> ${dImg}${fImg}</span><span style="color:#93a7b8;"></span>`;
-    row.lastElementChild!.textContent = s.isBot ? 'Bot' : s.playerName;
+    const right = row.lastElementChild!;
+    right.textContent = s.isBot ? 'Bot' : s.playerName;
+    if (badge) right.insertAdjacentHTML('beforeend', badge);
     (s.team === 'blue' ? blueEl : redEl).appendChild(row);
   }
 }
@@ -510,6 +639,14 @@ document.querySelectorAll('.lvlup-btn').forEach((btn) => {
 
 $('open-shop-btn').addEventListener('click', () => toggleShop());
 $('close-shop-btn').addEventListener('click', () => toggleShop(false));
+$('shop-undo-btn').addEventListener('click', () => input.emit('undo_shop'));
+document.querySelectorAll('#diff-select .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#diff-select .seg-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    selectedDifficulty = (btn as HTMLElement).dataset.diff as BotDifficulty;
+  });
+});
 document.querySelectorAll('#shop-tabs .tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('#shop-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
@@ -557,7 +694,8 @@ $('play-solo-btn').addEventListener('click', () => {
     Date.now() & 0xfffffff,
     selectedSpellD,
     selectedSpellF,
-    mode === 'practice'
+    mode === 'practice',
+    selectedDifficulty
   );
   wireTransport(local);
   local.start();
@@ -567,7 +705,7 @@ $('create-room-btn').addEventListener('click', () => {
   const name = ($<HTMLInputElement>('player-name-input')).value.trim() || 'Summoner';
   const ws = new WebSocketRiftTransport();
   wireTransport(ws);
-  ws.createRoom(selectedTeam, selectedChamp, name, selectedSpellD, selectedSpellF);
+  ws.createRoom(selectedTeam, selectedChamp, name, selectedSpellD, selectedSpellF, selectedDifficulty);
 });
 
 $('join-room-btn').addEventListener('click', () => {
@@ -591,6 +729,15 @@ $<HTMLSelectElement>('lobby-d-select').addEventListener('change', (e) => {
 });
 $<HTMLSelectElement>('lobby-f-select').addEventListener('change', (e) => {
   if (transport instanceof WebSocketRiftTransport) transport.updateSlot({ spellF: (e.target as HTMLSelectElement).value as SummonerSpellId });
+});
+$<HTMLSelectElement>('lobby-diff-select').addEventListener('change', (e) => {
+  const diff = (e.target as HTMLSelectElement).value as BotDifficulty;
+  selectedDifficulty = diff;
+  if (transport instanceof WebSocketRiftTransport) transport.setDifficulty(diff);
+});
+$('lobby-ready-btn').addEventListener('click', () => {
+  lobbyReady = !lobbyReady;
+  if (transport instanceof WebSocketRiftTransport) transport.setReady(lobbyReady);
 });
 
 // Practice Tool Controls
@@ -640,6 +787,16 @@ function frame(now: number): void {
   if (fpsAcc > 500) {
     const fps = Math.round((fpsCount * 1000) / Math.max(1, fpsAcc));
     $('hud-fps').textContent = `${fps} FPS`;
+    const pingEl = $('hud-ping');
+    if (transport instanceof WebSocketRiftTransport) {
+      const ms = transport.getPingMs();
+      pingEl.textContent = `${ms} ms`;
+      pingEl.classList.toggle('med', ms >= 60 && ms < 120);
+      pingEl.classList.toggle('bad', ms >= 120);
+    } else {
+      pingEl.textContent = 'LOCAL';
+      pingEl.classList.remove('med', 'bad');
+    }
     fpsAcc = 0;
     fpsCount = 0;
   }

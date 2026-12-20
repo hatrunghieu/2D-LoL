@@ -1,7 +1,9 @@
 import {
   createDefault5v5Slots,
   RiftSimulation,
+  ROLE_BY_CHAMPION,
   TICK_MS,
+  type BotDifficulty,
   type ChampionId,
   type PlayerCommand,
   type RiftSnapshot,
@@ -26,17 +28,29 @@ export interface PlayerStatusMsg {
   graceSecondsLeft: number;
 }
 
+export interface ChatMsg {
+  sender: string;
+  team: Team;
+  text: string;
+  all: boolean;
+  timestamp: number;
+}
+
 export interface IGameTransport {
   onSnapshot: ((snap: RiftSnapshot) => void) | null;
   onRoomState: ((room: RoomStateInfo) => void) | null;
   onMatchStarted: ((meta: TransportMeta) => void) | null;
   onPlayerStatus: ((st: PlayerStatusMsg) => void) | null;
   onError: ((msg: string) => void) | null;
+  onChat?: ((msg: ChatMsg) => void) | null;
   getMeta(): TransportMeta;
+  getPingMs?(): number;
   sendCommand(cmd: Omit<PlayerCommand, 'slot'>): void;
   rematch(): void;
   dispose(): void;
 }
+
+const ROLE_INDEX = { top: 0, jungle: 1, mid: 2, adc: 3, support: 4 } as const;
 
 export class LocalRiftTransport implements IGameTransport {
   public onSnapshot: ((snap: RiftSnapshot) => void) | null = null;
@@ -44,6 +58,7 @@ export class LocalRiftTransport implements IGameTransport {
   public onMatchStarted: ((meta: TransportMeta) => void) | null = null;
   public onPlayerStatus: ((st: PlayerStatusMsg) => void) | null = null;
   public onError: ((msg: string) => void) | null = null;
+  public onChat: ((msg: ChatMsg) => void) | null = null;
 
   private sim: RiftSimulation;
   private slot: SlotId;
@@ -52,6 +67,7 @@ export class LocalRiftTransport implements IGameTransport {
   private spellD?: SummonerSpellId;
   private spellF?: SummonerSpellId;
   private practiceMode: boolean;
+  private botDifficulty: BotDifficulty;
   private seed: number;
   private paused = false;
   private rafId: number | null = null;
@@ -65,15 +81,17 @@ export class LocalRiftTransport implements IGameTransport {
     seed = 2026,
     spellD?: SummonerSpellId,
     spellF?: SummonerSpellId,
-    practiceMode = false
+    practiceMode = false,
+    botDifficulty: BotDifficulty = 'normal'
   ) {
     this.team = team;
     this.champion = champion;
     this.spellD = spellD;
     this.spellF = spellF;
     this.practiceMode = practiceMode;
+    this.botDifficulty = botDifficulty;
     this.seed = seed | 0;
-    const roleIdx = { garen: 0, lee_sin: 1, ahri: 2, ezreal: 3, lux: 4 }[champion];
+    const roleIdx = ROLE_INDEX[ROLE_BY_CHAMPION[champion]];
     this.slot = (team === 'blue' ? 0 : 5) + roleIdx;
     this.sim = this.makeSim();
     this.visHandler = () => {
@@ -91,7 +109,8 @@ export class LocalRiftTransport implements IGameTransport {
       seed: this.seed,
       slots: createDefault5v5Slots(this.team, this.champion, this.slot, this.spellD, this.spellF),
       practiceMode: this.practiceMode,
-      disableBots: this.practiceMode
+      disableBots: this.practiceMode,
+      botDifficulty: this.botDifficulty
     });
   }
 
@@ -122,6 +141,10 @@ export class LocalRiftTransport implements IGameTransport {
 
   public getMeta(): TransportMeta {
     return { mode: 'solo', slot: this.slot, team: this.team, champion: this.champion, paused: this.paused };
+  }
+
+  public getPingMs(): number {
+    return 0;
   }
 
   public sendCommand(cmd: Omit<PlayerCommand, 'slot'>): void {

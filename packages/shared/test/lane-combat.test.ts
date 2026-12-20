@@ -77,8 +77,8 @@ describe('Lane combat', () => {
     const { rect } = RIFT_BUSHES[0]!;
     caster.x = (rect.x1 + rect.x2) / 2;
     caster.y = (rect.y1 + rect.y2) / 2;
-    sim.queueCommand({ slot: 5, seq: 1, intent: 'level_up', ability: 'e' });
-    sim.queueCommand({ slot: 5, seq: 2, intent: 'cast_e' });
+    sim.queueCommand({ slot: 5, seq: 1, intent: 'level_up', ability: 'q' });
+    sim.queueCommand({ slot: 5, seq: 2, intent: 'cast_q' });
     sim.step();
     const allies = sim.getTeamSnapshot('red');
     const enemies = sim.getTeamSnapshot('blue');

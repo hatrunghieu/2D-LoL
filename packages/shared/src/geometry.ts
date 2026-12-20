@@ -171,3 +171,32 @@ export function circleOverlapsWalls(x: number, y: number, radius: number, walls:
   }
   return false;
 }
+
+export function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  const d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+  const d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+  const d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  const onSeg = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+    rx >= Math.min(px, qx) - 1e-6 &&
+    rx <= Math.max(px, qx) + 1e-6 &&
+    ry >= Math.min(py, qy) - 1e-6 &&
+    ry <= Math.max(py, qy) + 1e-6;
+  if (Math.abs(d1) < 1e-6 && onSeg(ax, ay, bx, by, cx, cy)) return true;
+  if (Math.abs(d2) < 1e-6 && onSeg(ax, ay, bx, by, dx, dy)) return true;
+  if (Math.abs(d3) < 1e-6 && onSeg(cx, cy, dx, dy, ax, ay)) return true;
+  if (Math.abs(d4) < 1e-6 && onSeg(cx, cy, dx, dy, bx, by)) return true;
+  return false;
+}

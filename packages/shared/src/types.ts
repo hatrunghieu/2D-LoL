@@ -1,4 +1,4 @@
-import type { ChampionId, Lane, Role, SlotId, SummonerSpellId, Team, Vec2 } from './constants.js';
+import type { ChampionId, DragonElement, Lane, Role, SlotId, SummonerSpellId, Team, Vec2 } from './constants.js';
 
 export type MatchResult = 'ongoing' | 'blue_win' | 'red_win';
 export type StructureKind = 'turret' | 'inhibitor' | 'nexus';
@@ -24,6 +24,8 @@ export type CommandIntent =
   | 'level_up'
   | 'buy_item'
   | 'sell_item'
+  | 'undo_shop'
+  | 'use_item'
   | 'ping'
   | 'practice_gold'
   | 'practice_level'
@@ -219,6 +221,37 @@ export interface ChampionEntity {
   markedByEzrealWTicks: number;
   markedByLuxPOwnerId: number | null;
   markedByLuxPTicks: number;
+  // Item actives, passives & shop undo
+  stasisTicks: number;
+  untargetableTicks: number;
+  zhonyaCdTicks: number;
+  gaCdTicks: number;
+  gaReviveTick: number | null;
+  shopUndoStack: Array<{ gold: number; items: (string | null)[] }>;
+  // New champions: Darius, Master Yi, Yasuo, Jinx, Thresh
+  dariusBleedStacks: number;
+  dariusBleedTicks: number;
+  dariusBleedOwnerId: number | null;
+  dariusNoxianMightTicks: number;
+  dariusWBuffTicks: number;
+  yiAttackCount: number;
+  yiWTicks: number;
+  yiETicks: number;
+  yiRTicks: number;
+  yasuoFlow: number;
+  yasuoQStacks: number;
+  yasuoQStackTicks: number;
+  yasuoRPenTicks: number;
+  yasuoECooldowns: Record<number, number>;
+  yasuoEDashingTicks: number;
+  jinxFishbones: boolean;
+  jinxMinigunStacks: number;
+  jinxMinigunTicks: number;
+  jinxExcitedTicks: number;
+  threshSouls: number;
+  threshQHookTargetId: number | null;
+  threshQHookTicks: number;
+  threshEPassiveCharge: number;
 }
 
 export interface MinionEntity {
@@ -272,6 +305,7 @@ export interface StructureEntity {
   aggroExpiresTick: number;
   consecutiveChampHits: number;
   lastMinionNearbyTick: number;
+  plates: number;
   markedByEzrealWOwnerId: number | null;
   markedByEzrealWTicks: number;
 }
@@ -315,6 +349,14 @@ export interface WardEntity {
   y: number;
   expiresTick: number;
   alive: boolean;
+  isControl?: boolean;
+}
+
+export interface SoulEntity {
+  id: number;
+  x: number;
+  y: number;
+  expiresTick: number;
 }
 
 export interface ProjectileEntity {
@@ -329,6 +371,10 @@ export interface ProjectileEntity {
     | 'ezreal_r'
     | 'lux_q'
     | 'lux_w'
+    | 'yasuo_q3'
+    | 'jinx_w'
+    | 'jinx_r'
+    | 'thresh_q'
     | 'minion_bolt'
     | 'turret_bolt';
   team: Team;
@@ -353,7 +399,16 @@ export interface ProjectileEntity {
 
 export interface ZoneEntity {
   id: number;
-  kind: 'lux_e' | 'garen_e' | 'lux_r_telegraph' | 'ezreal_r_telegraph';
+  kind:
+    | 'lux_e'
+    | 'garen_e'
+    | 'lux_r_telegraph'
+    | 'ezreal_r_telegraph'
+    | 'darius_q_windup'
+    | 'yasuo_windwall'
+    | 'jinx_trap'
+    | 'thresh_lantern'
+    | 'thresh_wall';
   team: Team;
   ownerId: number;
   x: number;
@@ -364,6 +419,7 @@ export interface ZoneEntity {
   length?: number;
   halfWidth?: number;
   damage?: number;
+  armTick?: number;
   expiresTick: number;
 }
 
@@ -396,7 +452,20 @@ export type VfxEventKind =
   | 'ghost_cast'
   | 'smite_bolt'
   | 'melee_slash'
-  | 'level_up';
+  | 'level_up'
+  | 'zhonya_stasis'
+  | 'ga_revive'
+  | 'darius_q_swing'
+  | 'darius_e_pull'
+  | 'darius_r_dunk'
+  | 'yi_q_alpha'
+  | 'yasuo_q_thrust'
+  | 'yasuo_q_circle'
+  | 'yasuo_r_slashes'
+  | 'jinx_r_boom'
+  | 'thresh_e_flay'
+  | 'thresh_r_box'
+  | 'plate_break';
 
 export type SimEvent =
   | {
@@ -568,6 +637,21 @@ export interface ChampionView {
   markedByEzrealW: boolean;
   markedByLuxP: boolean;
   dashing: boolean;
+  stasis: boolean;
+  untargetable: boolean;
+  canUndoShop: boolean;
+  zhonyaCd: number;
+  gaReady: boolean;
+  dariusBleed: number;
+  dariusMight: boolean;
+  yiMeditating: boolean;
+  yiHighlander: boolean;
+  yasuoQ3Ready: boolean;
+  yasuoFlow: number;
+  jinxFishbones: boolean;
+  jinxExcited: boolean;
+  threshSouls: number;
+  threshQRecast: boolean;
 }
 
 export interface MinionView {
@@ -598,6 +682,7 @@ export interface StructureView {
   invulnerable: boolean;
   range: number;
   targetId: number | null;
+  plates?: number;
 }
 
 export interface MonsterView {
@@ -619,6 +704,13 @@ export interface WardView {
   x: number;
   y: number;
   expiresTick: number;
+  isControl?: boolean;
+}
+
+export interface SoulView {
+  id: number;
+  x: number;
+  y: number;
 }
 
 export interface ProjectileView {
@@ -654,6 +746,11 @@ export interface RiftSnapshot {
   redKills: number;
   blueDragons: number;
   redDragons: number;
+  blueDragonElements?: DragonElement[];
+  redDragonElements?: DragonElement[];
+  nextDragonElement?: DragonElement;
+  dragonRespawnTick?: number;
+  baronRespawnTick?: number;
   blueBaronTicks: number;
   redBaronTicks: number;
   lastSeq: Record<number, number>;
@@ -662,6 +759,7 @@ export interface RiftSnapshot {
   structures: StructureView[];
   monsters: MonsterView[];
   wards: WardView[];
+  souls?: SoulView[];
   projectiles: ProjectileView[];
   zones: ZoneView[];
   pings: PingNotice[];

@@ -109,16 +109,21 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
       if (c.team === 'blue') { c.x = 500; c.y = 7500; }
     }
 
-    const bSnapP = cBlue.waitNext((m) => m.type === 'snapshot' && m.snapshot.tick === 2);
+    const isTick2 = (m: typeof blueJoin.msg) =>
+      (m.type === 'snapshot' && m.snapshot.tick === 2) ||
+      (m.type === 'snapshot_delta' && m.delta.tick === 2);
+    const bSnapP = cBlue.waitNext(isTick2);
     match.sim.queueCommand({ slot: blueJoin.msg.slot, seq: 1, intent: 'ping', pingKind: 'danger', x: 600, y: 7200 });
-    const redSnapP = cRed.waitNext((m) => m.type === 'snapshot' && m.snapshot.tick === 2);
+    const redSnapP = cRed.waitNext(isTick2);
     match.stepOnce();
     match.stepOnce();
     const bSnap = await bSnapP;
     expect(bSnap.raw).not.toContain(`"id":${redGaren.id}`);
     const redSnap = await redSnapP;
-    expect(bSnap.msg.type === 'snapshot' && bSnap.msg.snapshot.events.filter(e => e.type === 'ping')).toHaveLength(1);
-    expect(redSnap.msg.type === 'snapshot' && redSnap.msg.snapshot.events.filter(e => e.type === 'ping')).toHaveLength(0);
+    const bEvents = bSnap.msg.type === 'snapshot' ? bSnap.msg.snapshot.events : bSnap.msg.type === 'snapshot_delta' ? (bSnap.msg.delta.events ?? []) : [];
+    const rEvents = redSnap.msg.type === 'snapshot' ? redSnap.msg.snapshot.events : redSnap.msg.type === 'snapshot_delta' ? (redSnap.msg.delta.events ?? []) : [];
+    expect(bEvents.filter((e) => e.type === 'ping')).toHaveLength(1);
+    expect(rEvents.filter((e) => e.type === 'ping')).toHaveLength(0);
 
     const blue = match.sim.getChampionBySlot(blueJoin.msg.slot);
     cBlue.send({ type: 'command', cmd: { seq: 41, intent: 'move', x: 2500, y: 5500 } });
@@ -287,5 +292,91 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
     expect(hero.spellD).toBe('ghost');
     expect(hero.spellF).toBe('exhaust');
     await c.close();
+  });
+
+  it('supports snapshot_delta compression, team/all chat isolation, net_ping/pong, ready, difficulty, and duplicate-champ guard', async () => {
+    server = createServer({ tickMs: 0 });
+    const port = await server.listen(0, '127.0.0.1');
+    const url = `ws://127.0.0.1:${port}/ws`;
+
+    const b1 = new TestWS(url);
+    const b2 = new TestWS(url);
+    const r1 = new TestWS(url);
+    await Promise.all([b1.waitOpen(), b2.waitOpen(), r1.waitOpen()]);
+
+    const j1P = b1.waitNext((m) => m.type === 'room_joined');
+    b1.send({ type: 'create_room', team: 'blue', champion: 'yasuo', playerName: 'Blue1', botDifficulty: 'easy' });
+    const j1 = await j1P;
+    if (j1.msg.type !== 'room_joined') throw new Error('expected room_joined');
+    const { roomCode } = j1.msg;
+    expect(j1.msg.room.botDifficulty).toBe('easy');
+
+    // Join second blue player & red player
+    const j2P = b2.waitNext((m) => m.type === 'room_joined');
+    b2.send({ type: 'join_room', roomCode, team: 'blue', champion: 'jinx', playerName: 'Blue2' });
+    await j2P;
+
+    const jrP = r1.waitNext((m) => m.type === 'room_joined');
+    r1.send({ type: 'join_room', roomCode, team: 'red', champion: 'darius', playerName: 'Red1' });
+    await jrP;
+
+    // Duplicate human champion on same team rejected
+    const dupErrP = b2.waitNext((m) => m.type === 'error');
+    b2.send({ type: 'update_slot', champion: 'yasuo' });
+    const dupErr = await dupErrP;
+    expect(dupErr.msg.type === 'error' && dupErr.msg.message).toMatch(/already taken/i);
+
+    // Ready & Difficulty updates broadcast to lobby
+    const readyP = r1.waitNext((m) => m.type === 'room_state' && Boolean(m.room.slots[j1.msg.slot]?.ready));
+    b1.send({ type: 'set_ready', ready: true });
+    await readyP;
+
+    const diffP = b2.waitNext((m) => m.type === 'room_state' && m.room.botDifficulty === 'hard');
+    b1.send({ type: 'set_difficulty', botDifficulty: 'hard' });
+    await diffP;
+
+    // RTT net_ping -> net_pong
+    const pongP = b1.waitNext((m) => m.type === 'net_pong');
+    b1.send({ type: 'net_ping', clientTime: 12345.5 });
+    const pong = await pongP;
+    expect(pong.msg.type === 'net_pong' && pong.msg.clientTime).toBe(12345.5);
+
+    // Chat: team-only stays on blue team, /all reaches red team
+    const b2TeamChatP = b2.waitNext((m) => m.type === 'chat' && m.text === 'blue secret');
+    b1.send({ type: 'chat', text: 'blue secret', all: false });
+    await b2TeamChatP;
+    const r1SyncP = r1.waitNext((m) => m.type === 'net_pong' && m.clientTime === 999);
+    r1.send({ type: 'net_ping', clientTime: 999 });
+    await r1SyncP;
+    expect(r1.messages.some((m) => m.type === 'chat' && m.text === 'blue secret')).toBe(false);
+
+    const r1AllChatP = r1.waitNext((m) => m.type === 'chat' && m.text === 'gg wp');
+    b1.send({ type: 'chat', text: 'gg wp', all: true });
+    const allChat = await r1AllChatP;
+    expect(allChat.msg.type === 'chat' && allChat.msg.all).toBe(true);
+
+    // Start match -> tick 0 full snapshot, tick 2 snapshot_delta omitting unchanged static lists
+    const startP = b1.waitNext((m) => m.type === 'match_started');
+    b1.send({ type: 'start_match' });
+    await startP;
+
+    const match = server.roomManager.rooms.get(roomCode)!.match!;
+    const d2P = b1.waitNext((m) => m.type === 'snapshot_delta' && m.delta.tick === 2);
+    match.stepOnce();
+    match.stepOnce();
+    const d2 = await d2P;
+    expect(d2.msg.type).toBe('snapshot_delta');
+    if (d2.msg.type === 'snapshot_delta') {
+      expect(d2.msg.delta.structures).toBeUndefined();
+      expect(d2.msg.delta.monsters).toBeUndefined();
+    }
+
+    // Advance to 30th broadcast (tick 60) -> periodic full snapshot keyframe
+    const kfP = b1.waitNext((m) => m.type === 'snapshot' && m.snapshot.tick === 60);
+    for (let t = 2; t < 60; t++) match.stepOnce();
+    const kf = await kfP;
+    expect(kf.msg.type).toBe('snapshot');
+
+    await Promise.all([b1.close(), b2.close(), r1.close()]);
   });
 });
