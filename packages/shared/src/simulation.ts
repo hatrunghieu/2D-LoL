@@ -931,6 +931,7 @@ export class RiftSimulation {
               if (u.markedByLuxPOwnerId === owner.id && u.markedByLuxPTicks > 0) {
                 const pDmg = 30 + owner.level * 12 + owner.stats.ap * 0.25;
                 this.applyDamage(owner.id, owner.team, u, pDmg, 'magic', true, false, events);
+                events.push({ type: 'vfx', tick: this.tick, kind: 'lux_p_pop', x: u.x, y: u.y, team: b.team });
               }
               u.markedByLuxPOwnerId = owner.id;
               u.markedByLuxPTicks = 6 * TICK_RATE;
@@ -1162,11 +1163,14 @@ export class RiftSimulation {
       const dy = ty - ch.y;
       const len = Math.hypot(dx, dy) || 1;
       const d = Math.min(len, spec.range);
+      const oldX = ch.x;
+      const oldY = ch.y;
       const dest = resolveWallBlink(ch.x, ch.y, ch.x + (dx / len) * d, ch.y + (dy / len) * d, ch.radius);
       ch.x = dest.x;
       ch.y = dest.y;
       ch.waypoints = [];
       ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'vfx', tick: this.tick, kind: 'flash_blink', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'flash', x: dest.x, y: dest.y });
     } else if (spell === 'ignite') {
       const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, spec.range);
@@ -1176,6 +1180,7 @@ export class RiftSimulation {
       target.igniteSourceId = ch.id;
       target.igniteDps = 22 + ch.level * 5;
       ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'vfx', tick: this.tick, kind: 'ignite_cast', x: target.x, y: target.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'ignite', x: target.x, y: target.y });
     } else if (spell === 'smite') {
       // Target nearest monster or enemy cannon/super minion in range
@@ -1203,6 +1208,7 @@ export class RiftSimulation {
       this.applyDamage(ch.id, ch.team, best, dmg, 'true', true, false, events);
       const heal = 90 + Math.round(ch.maxHp * 0.08);
       ch.hp = Math.min(ch.maxHp, ch.hp + heal);
+      events.push({ type: 'vfx', tick: this.tick, kind: 'smite_bolt', x: best.x, y: best.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'smite', x: best.x, y: best.y });
     }
   }
@@ -1252,6 +1258,7 @@ export class RiftSimulation {
             type: 'physical'
           }
         };
+        events.push({ type: 'vfx', tick: this.tick, kind: 'lee_q2_dash', x: ch.x, y: ch.y, toX: t.x, toY: t.y, team: ch.team });
         events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'q', x: t.x, y: t.y });
       }
       return;
@@ -1316,6 +1323,7 @@ export class RiftSimulation {
           }
           const missing = target.maxHp - target.hp;
           const raw = 150 * rank + missing * (0.2 + rank * 0.05);
+          events.push({ type: 'vfx', tick: this.tick, kind: 'garen_r_sword', x: target.x, y: target.y, team: ch.team });
           this.applyDamage(ch.id, ch.team, target, raw, 'true', true, false, events);
         }
         break;
@@ -1369,15 +1377,19 @@ export class RiftSimulation {
             }
           }
           if ((destX !== ch.x || destY !== ch.y) && ch.cc.rootTicks <= 0) {
+            const oldX = ch.x;
+            const oldY = ch.y;
             const safe = resolveWallBlink(ch.x, ch.y, destX, destY, ch.radius);
             ch.x = safe.x;
             ch.y = safe.y;
             ch.waypoints = [];
+            events.push({ type: 'vfx', tick: this.tick, kind: 'lee_w_dash', x: oldX, y: oldY, toX: safe.x, toY: safe.y, team: ch.team });
           }
           ch.shield = Math.round(80 + rank * 35 + ch.stats.ap * 0.5);
           ch.shieldTicks = 90;
           ch.leeWOmniTicks = 90;
         } else if (key === 'e') {
+          events.push({ type: 'vfx', tick: this.tick, kind: 'lee_e_slam', x: ch.x, y: ch.y, radius: 275, team: ch.team });
           const dmg = 35 + rank * 35 + ch.stats.ad * 0.85;
           const hit = (u: AnyUnit) => {
             if (!u.alive || (u.kind !== 'monster' && u.team === ch.team) || u.kind === 'structure') return;
@@ -1403,6 +1415,7 @@ export class RiftSimulation {
           const ux = kx / kd;
           const uy = ky / kd;
           const raw = 175 * rank + ch.stats.ad * 1.4;
+          events.push({ type: 'vfx', tick: this.tick, kind: 'lee_r_kick', x: target.x, y: target.y, dirX: ux, dirY: uy, team: ch.team });
           this.applyDamage(ch.id, ch.team, target, raw, 'physical', true, false, events);
           target.cc.airborneTicks = 26;
           target.activeDash = {
@@ -1444,6 +1457,7 @@ export class RiftSimulation {
           });
         } else if (key === 'w') {
           ch.ahriWMsTicks = 60;
+          events.push({ type: 'vfx', tick: this.tick, kind: 'ahri_w_cast', x: ch.x, y: ch.y, team: ch.team });
           const targets = this.findFoxFireTargets(ch, 560, 3);
           const boltDmg = 30 + rank * 22 + ch.stats.ap * 0.3;
           for (const t of targets) {
@@ -1530,10 +1544,13 @@ export class RiftSimulation {
             ch.resource += cost;
             return;
           }
+          const oldX = ch.x;
+          const oldY = ch.y;
           const dest = resolveWallBlink(ch.x, ch.y, ch.x + dx * 420, ch.y + dy * 420, ch.radius);
           ch.x = dest.x;
           ch.y = dest.y;
           ch.waypoints = [];
+          events.push({ type: 'vfx', tick: this.tick, kind: 'ezreal_e_blink', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
           // Fire homing bolt prioritizing W-marked target
           let boltTarget: AnyUnit | null = null;
           for (const c of this.champions) {
@@ -1699,11 +1716,14 @@ export class RiftSimulation {
 
   private performAhriRDash(ch: ChampionEntity, tx: number | undefined, ty: number | undefined, events: SimEvent[]): void {
     const { dx, dy } = this.getAimDir(ch, tx, ty);
+    const oldX = ch.x;
+    const oldY = ch.y;
     const dest = resolveWallBlink(ch.x, ch.y, ch.x + dx * 450, ch.y + dy * 450, ch.radius);
     ch.x = dest.x;
     ch.y = dest.y;
     ch.waypoints = [];
     ch.ahriRCharges--;
+    events.push({ type: 'vfx', tick: this.tick, kind: 'ahri_r_dash', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
     const rank = Math.max(1, ch.ranks.r);
     const targets = this.findFoxFireTargets(ch, 580, 3);
     const dmg = 50 + rank * 30 + ch.stats.ap * 0.35;
@@ -1716,6 +1736,7 @@ export class RiftSimulation {
   private detonateLuxE(z: ZoneEntity, events: SimEvent[]): void {
     const owner = this.champions.find((c) => c.id === z.ownerId);
     if (owner && owner.luxEMarkActiveZoneId === z.id) owner.luxEMarkActiveZoneId = null;
+    events.push({ type: 'vfx', tick: this.tick, kind: 'lux_e_detonate', x: z.x, y: z.y, radius: z.radius, team: z.team });
     const raw = z.damage ?? 100;
     const hit = (u: AnyUnit) => {
       if (!u.alive || (u.kind !== 'monster' && u.team === z.team) || u.kind === 'structure') return;
@@ -1988,6 +2009,7 @@ export class RiftSimulation {
       const qRank = Math.max(1, ch.ranks.q);
       dmg += 25 + qRank * 22 + ch.stats.ad * 0.45;
       if (target.kind === 'champion') target.cc.silenceTicks = 45;
+      events.push({ type: 'vfx', tick: this.tick, kind: 'garen_q_hit', x: target.x, y: target.y, dirX: ch.facingX, dirY: ch.facingY, team: ch.team, champion: ch.champion });
     }
 
     // Lee Sin Flurry energy restore
@@ -2000,6 +2022,7 @@ export class RiftSimulation {
     if (spec.ranged) {
       this.spawnHoming(ch.id, ch.team, ch.x, ch.y, target.id, spec.boltSpeed / TICK_RATE, 9, dmg, 'physical', false);
     } else {
+      events.push({ type: 'vfx', tick: this.tick, kind: 'melee_slash', x: ch.x, y: ch.y, dirX: ch.facingX, dirY: ch.facingY, team: ch.team, champion: ch.champion });
       this.applyDamage(ch.id, ch.team, target, dmg, 'physical', false, false, events);
       if (ch.stats.lifeSteal > 0) {
         ch.hp = Math.min(ch.maxHp, ch.hp + Math.round(dmg * ch.stats.lifeSteal));
@@ -2437,6 +2460,7 @@ export class RiftSimulation {
       if (target.alive) {
         target.hp = Math.max(0, target.hp - Math.round(wDmg));
       }
+      events.push({ type: 'vfx', tick: this.tick, kind: 'ezreal_w_pop', x: target.x, y: target.y, team: srcChamp.team });
     }
 
     // Trigger Lux Illumination on basic attack
@@ -2447,6 +2471,7 @@ export class RiftSimulation {
       if (target.alive) {
         target.hp = Math.max(0, target.hp - computeMitigatedDamage(pDmg, target.kind === 'champion' ? target.stats.mr : 0));
       }
+      events.push({ type: 'vfx', tick: this.tick, kind: 'lux_p_pop', x: target.x, y: target.y, team: srcChamp.team });
     }
 
     events.push({ type: 'damage', tick: this.tick, sourceId, targetId: target.id, amount: remain, damageType, x: target.x, y: target.y });
@@ -2476,12 +2501,17 @@ export class RiftSimulation {
     }
   }
 
-  private grantXp(ch: ChampionEntity, amount: number): void {
+  private grantXp(ch: ChampionEntity, amount: number, events?: SimEvent[]): void {
     ch.xp += amount;
+    let leveled = false;
     while (ch.level < 18 && ch.xp >= (LEVEL_XP[ch.level + 1] ?? 999999)) {
       ch.level++;
       ch.skillPoints++;
       this.refreshChampionStats(ch);
+      leveled = true;
+    }
+    if (leveled && events) {
+      events.push({ type: 'vfx', tick: this.tick, kind: 'level_up', x: ch.x, y: ch.y, team: ch.team, champion: ch.champion });
     }
   }
 
@@ -2510,7 +2540,7 @@ export class RiftSimulation {
       if (killerChamp) {
         killerChamp.kills++;
         killerChamp.gold += GOLD_REWARDS.championKill + (firstBlood ? 100 : 0);
-        this.grantXp(killerChamp, XP_REWARDS.championBase + victim.level * XP_REWARDS.championPerLevel);
+        this.grantXp(killerChamp, XP_REWARDS.championBase + victim.level * XP_REWARDS.championPerLevel, events);
         if (this.tick - killerChamp.lastKillTick < 300) killerChamp.multiKillCount++;
         else killerChamp.multiKillCount = 1;
         killerChamp.lastKillTick = this.tick;
@@ -2532,7 +2562,7 @@ export class RiftSimulation {
         if (asst && asst.team === killerTeam) {
           asst.assists++;
           asst.gold += GOLD_REWARDS.championAssist;
-          this.grantXp(asst, 90);
+          this.grantXp(asst, 90, events);
         }
       }
       victim.lastDamagers = [];
@@ -2565,7 +2595,7 @@ export class RiftSimulation {
       }
       for (const c of this.champions) {
         if (c.alive && c.team === killerTeam && dist(c.x, c.y, victim.x, victim.y) <= XP_RANGE) {
-          this.grantXp(c, xp);
+          this.grantXp(c, xp, events);
         }
       }
     } else if (victim.kind === 'monster') {
@@ -2578,7 +2608,7 @@ export class RiftSimulation {
         killerChamp.cs++;
         const gold = isBaron ? GOLD_REWARDS.baron : isDragon ? GOLD_REWARDS.dragon : isBuff ? GOLD_REWARDS.buffCamp : GOLD_REWARDS.smallCamp;
         killerChamp.gold += gold;
-        this.grantXp(killerChamp, isBaron ? XP_REWARDS.baron : isDragon ? XP_REWARDS.dragon : isBuff ? XP_REWARDS.buffCamp : XP_REWARDS.smallCamp);
+        this.grantXp(killerChamp, isBaron ? XP_REWARDS.baron : isDragon ? XP_REWARDS.dragon : isBuff ? XP_REWARDS.buffCamp : XP_REWARDS.smallCamp, events);
         if (victim.campKind === 'blue_buff') killerChamp.blueBuffTicks = BUFF_DURATION_TICKS;
         if (victim.campKind === 'red_buff') killerChamp.redBuffTicks = BUFF_DURATION_TICKS;
       }
@@ -2707,7 +2737,14 @@ export class RiftSimulation {
         baronBuff: c.baronBuffTicks > 0,
         leeQMarkActive: isAlly && c.leeQMarkTargetId !== null && c.leeQMarkTicks > 0,
         ahriRCharges: isAlly ? c.ahriRCharges : 0,
-        luxEActive: isAlly && c.luxEMarkActiveZoneId !== null
+        luxEActive: isAlly && c.luxEMarkActiveZoneId !== null,
+        garenQActive: c.garenQBuffTicks > 0,
+        garenWActive: c.garenWTicks > 0,
+        ignited: c.igniteTicks > 0,
+        markedByLeeQ: c.markedByLeeQOwnerId !== null && c.markedByLeeQTicks > 0,
+        markedByEzrealW: c.markedByEzrealWOwnerId !== null && c.markedByEzrealWTicks > 0,
+        markedByLuxP: c.markedByLuxPOwnerId !== null && c.markedByLuxPTicks > 0,
+        dashing: c.activeDash !== null
       });
     }
 
@@ -2772,7 +2809,8 @@ export class RiftSimulation {
         y: p.y,
         dirX: p.dirX,
         dirY: p.dirY,
-        radius: p.radius
+        radius: p.radius,
+        returning: p.returning
       }));
 
     const zones: ZoneView[] = this.zones.map((z) => ({
@@ -2801,6 +2839,9 @@ export class RiftSimulation {
               this.structures.some((s) => s.id === ev.targetId) ||
               this.monsters.some((mo) => mo.id === ev.targetId);
             return targetIsVis;
+          }
+          if (ev.type === 'vfx') {
+            return ev.team === team || isPointVisibleToSources(ev.x, ev.y, getBushIdAt(ev.x, ev.y), 0, sources);
           }
           return true;
         })

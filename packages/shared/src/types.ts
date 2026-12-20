@@ -353,6 +353,25 @@ export interface PingNotice {
   expiresTick: number;
 }
 
+export type VfxEventKind =
+  | 'garen_q_hit'
+  | 'garen_r_sword'
+  | 'lee_q2_dash'
+  | 'lee_w_dash'
+  | 'lee_e_slam'
+  | 'lee_r_kick'
+  | 'ahri_w_cast'
+  | 'ahri_r_dash'
+  | 'ezreal_w_pop'
+  | 'ezreal_e_blink'
+  | 'lux_e_detonate'
+  | 'lux_p_pop'
+  | 'flash_blink'
+  | 'ignite_cast'
+  | 'smite_bolt'
+  | 'melee_slash'
+  | 'level_up';
+
 export type SimEvent =
   | {
       type: 'damage';
@@ -441,6 +460,20 @@ export type SimEvent =
       type: 'match_end';
       tick: number;
       result: MatchResult;
+    }
+  | {
+      type: 'vfx';
+      tick: number;
+      kind: VfxEventKind;
+      x: number;
+      y: number;
+      toX?: number;
+      toY?: number;
+      dirX?: number;
+      dirY?: number;
+      radius?: number;
+      team?: Team;
+      champion?: ChampionId;
     };
 
 export interface VisionSource {
@@ -499,6 +532,13 @@ export interface ChampionView {
   leeQMarkActive: boolean;
   ahriRCharges: number;
   luxEActive: boolean;
+  garenQActive: boolean;
+  garenWActive: boolean;
+  ignited: boolean;
+  markedByLeeQ: boolean;
+  markedByEzrealW: boolean;
+  markedByLuxP: boolean;
+  dashing: boolean;
 }
 
 export interface MinionView {
@@ -560,6 +600,7 @@ export interface ProjectileView {
   dirX: number;
   dirY: number;
   radius: number;
+  returning?: boolean;
 }
 
 export interface ZoneView {

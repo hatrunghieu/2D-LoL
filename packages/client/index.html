@@ -140,18 +140,23 @@
       <div class="hud-bottom">
         <div class="champ-console">
           <div class="console-portrait" id="console-portrait">
-            <div class="champ-avatar" id="hud-avatar">AH</div>
+            <div class="champ-avatar" id="hud-avatar">
+              <img id="hud-avatar-img" class="hud-avatar-img" alt="" />
+            </div>
             <div class="level-badge" id="hud-level">1</div>
           </div>
 
           <div class="console-mid">
             <div class="skills-row">
-              <div class="passive-slot" id="hud-passive" title="Passive">P</div>
+              <div class="passive-slot" id="hud-passive" title="Passive">
+                <img id="hud-passive-img" class="skill-icon" alt="" />
+                <span class="passive-badge">P</span>
+              </div>
               <div class="skill-wrap" data-ab="q">
                 <button class="lvlup-btn hidden" data-lvl="q">+</button>
                 <div class="skill-slot" id="slot-q">
+                  <img id="icon-q" class="skill-icon" alt="" />
                   <span class="hotkey">Q</span>
-                  <span class="ab-code" id="ab-q-code">Q</span>
                   <div class="cd-mask hidden" id="cd-q"></div>
                 </div>
                 <div class="rank-pips" id="pips-q"></div>
@@ -159,8 +164,8 @@
               <div class="skill-wrap" data-ab="w">
                 <button class="lvlup-btn hidden" data-lvl="w">+</button>
                 <div class="skill-slot" id="slot-w">
+                  <img id="icon-w" class="skill-icon" alt="" />
                   <span class="hotkey">W</span>
-                  <span class="ab-code" id="ab-w-code">W</span>
                   <div class="cd-mask hidden" id="cd-w"></div>
                 </div>
                 <div class="rank-pips" id="pips-w"></div>
@@ -168,8 +173,8 @@
               <div class="skill-wrap" data-ab="e">
                 <button class="lvlup-btn hidden" data-lvl="e">+</button>
                 <div class="skill-slot" id="slot-e">
+                  <img id="icon-e" class="skill-icon" alt="" />
                   <span class="hotkey">E</span>
-                  <span class="ab-code" id="ab-e-code">E</span>
                   <div class="cd-mask hidden" id="cd-e"></div>
                 </div>
                 <div class="rank-pips" id="pips-e"></div>
@@ -177,20 +182,20 @@
               <div class="skill-wrap" data-ab="r">
                 <button class="lvlup-btn hidden" data-lvl="r">+</button>
                 <div class="skill-slot ult" id="slot-r">
+                  <img id="icon-r" class="skill-icon" alt="" />
                   <span class="hotkey">R</span>
-                  <span class="ab-code" id="ab-r-code">R</span>
                   <div class="cd-mask hidden" id="cd-r"></div>
                 </div>
                 <div class="rank-pips" id="pips-r"></div>
               </div>
 
               <div class="summ-col">
-                <div class="summ-slot" id="slot-d"><span class="hotkey">D</span><span id="sum-d-lbl">FL</span><div class="cd-mask hidden" id="cd-d"></div></div>
-                <div class="summ-slot" id="slot-f"><span class="hotkey">F</span><span id="sum-f-lbl">IG</span><div class="cd-mask hidden" id="cd-f"></div></div>
+                <div class="summ-slot" id="slot-d"><img id="icon-d" class="summ-icon" alt="" /><span class="hotkey">D</span><div class="cd-mask hidden" id="cd-d"></div></div>
+                <div class="summ-slot" id="slot-f"><img id="icon-f" class="summ-icon" alt="" /><span class="hotkey">F</span><div class="cd-mask hidden" id="cd-f"></div></div>
               </div>
               <div class="summ-col">
-                <div class="summ-slot trinket" id="slot-ward"><span class="hotkey">4</span><span>WD</span><div class="cd-mask hidden" id="cd-ward"></div></div>
-                <div class="summ-slot recall" id="slot-recall"><span class="hotkey">B</span><span>RC</span></div>
+                <div class="summ-slot trinket" id="slot-ward"><img id="icon-ward" class="summ-icon" src="/assets/summoners/ward.png" alt="Ward" /><span class="hotkey">4</span><div class="cd-mask hidden" id="cd-ward"></div></div>
+                <div class="summ-slot recall" id="slot-recall" title="Recall (B)"><span class="hotkey">B</span><span class="recall-glyph">↺</span></div>
               </div>
             </div>
 

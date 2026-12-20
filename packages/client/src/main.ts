@@ -13,6 +13,7 @@ import {
   type RoomStateInfo,
   type Team
 } from '@glasswake/shared';
+import { AssetCache, champAvatarUrl, itemIconUrl, skillIconUrl, summonerIconUrl } from './assets.js';
 import { AudioEngine } from './audio.js';
 import { Camera } from './camera.js';
 import { InputController } from './input.js';
@@ -27,8 +28,11 @@ const ctx = canvas.getContext('2d')!;
 
 const camera = new Camera();
 const tileCache = new RiftTileCache();
-const renderer = new RiftRenderer(tileCache);
+const assets = new AssetCache();
+const renderer = new RiftRenderer(tileCache, assets);
 const audio = new AudioEngine();
+let hudChampLoaded: ChampionId | null = null;
+let hudSpellsLoaded = '';
 
 let mode: 'solo' | 'mp' = 'solo';
 let selectedTeam: Team = 'blue';
@@ -62,14 +66,21 @@ function buildChampGrid(): void {
     const btn = document.createElement('button');
     btn.className = `champ-card${cid === selectedChamp ? ' active' : ''}`;
     btn.dataset.champ = cid;
+    const skillStrip = (['p', 'q', 'w', 'e', 'r'] as const)
+      .map((k) => {
+        const title = k === 'p' ? `${spec.passiveName}: ${spec.passiveShort}` : `${spec.abilities[k].name}: ${spec.abilities[k].short}`;
+        return `<div class="champ-skill-mini" title="${title.replace(/"/g, '&quot;')}"><img src="${skillIconUrl(cid, k)}" alt="${k.toUpperCase()}" /><span>${k.toUpperCase()}</span></div>`;
+      })
+      .join('');
     btn.innerHTML = `
-      <div style="display:flex;align-items:center;gap:6px;">
-        <div class="champ-swatch" style="background:${spec.color};">${spec.name.slice(0, 2).toUpperCase()}</div>
+      <div class="champ-card-head">
+        <img class="champ-card-avatar" src="${champAvatarUrl(cid)}" alt="${spec.name}" />
         <div>
           <div class="champ-card-name">${spec.name}</div>
           <div class="champ-card-role">${spec.roleLabel}</div>
         </div>
       </div>
+      <div class="champ-card-skills">${skillStrip}</div>
       <div class="champ-card-kit">
         <b>Q</b> ${spec.abilities.q.name}<br/>
         <b>W</b> ${spec.abilities.w.name}<br/>
@@ -99,11 +110,15 @@ function showAnnouncer(text: string): void {
   announcerUntil = performance.now() + 2600;
 }
 
-function pushKillFeed(text: string): void {
+function pushKillFeed(text: string, killerChamp?: ChampionId, victimChamp?: ChampionId): void {
   const feed = $('kill-feed');
   const row = document.createElement('div');
   row.className = 'kf-row';
-  row.textContent = text;
+  if (killerChamp && victimChamp) {
+    row.innerHTML = `<img class="mini-avatar" src="${champAvatarUrl(killerChamp)}" alt="" /><span>${text}</span><img class="mini-avatar" src="${champAvatarUrl(victimChamp)}" alt="" />`;
+  } else {
+    row.textContent = text;
+  }
   feed.prepend(row);
   while (feed.children.length > 5) feed.lastElementChild?.remove();
   setTimeout(() => row.remove(), 8000);
@@ -139,8 +154,11 @@ function renderShop(): void {
       .map(([k, v]) => `+${v}${k === 'attackSpeed' || k === 'critChance' || k === 'lifeSteal' ? '%' : ''} ${k.toUpperCase()}`)
       .join(' · ');
     btn.innerHTML = `
-      <div class="item-title"><span>${item.name}${owned ? ' ✓' : ''}</span><span style="color:#f0d38c;">${item.cost}g</span></div>
-      <div class="item-stats">${statsStr || item.passiveDesc || ''}</div>
+      <img class="item-card-icon" src="${itemIconUrl(item.id)}" alt="" onerror="this.style.display='none'" />
+      <div class="item-card-body">
+        <div class="item-title"><span>${item.name}${owned ? ' ✓' : ''}</span><span style="color:#f0d38c;">${item.cost}g</span></div>
+        <div class="item-stats">${statsStr || item.passiveDesc || ''}</div>
+      </div>
     `;
     btn.addEventListener('click', () => {
       input.emit('buy_item', { itemId: item.id });
@@ -164,6 +182,9 @@ function wireTransport(t: IGameTransport): void {
     $('hud').classList.remove('hidden');
     $('shop-modal').classList.add('hidden');
     $('kill-feed').innerHTML = '';
+    renderer.clearVfx();
+    hudChampLoaded = null;
+    hudSpellsLoaded = '';
     input.setActive(true);
     const f = getTeamFountain(meta.team);
     camera.centerOn(f.x + (meta.team === 'blue' ? 400 : -400), f.y + (meta.team === 'blue' ? -400 : 400));
@@ -183,15 +204,17 @@ function wireTransport(t: IGameTransport): void {
         audio.playGold();
       } else if (ev.type === 'cast' && ev.champId === me?.id) {
         audio.playCast(ev.ability);
+      } else if (ev.type === 'vfx') {
+        renderer.handleSimEvent(ev);
       } else if (ev.type === 'beam_fire') {
-        renderer.pushBeam(ev.ox, ev.oy, ev.dirX, ev.dirY, ev.length, ev.halfWidth);
+        renderer.handleSimEvent(ev);
         audio.playCast('r');
       } else if (ev.type === 'kill_champ') {
         const kName = CHAMPION_SPECS[ev.killerChamp].name;
         const vName = CHAMPION_SPECS[ev.victimChamp].name;
         const tag = ev.firstBlood ? 'FIRST BLOOD!' : ev.multiKill >= 2 ? ['', '', 'DOUBLE KILL!', 'TRIPLE KILL!', 'QUADRA KILL!', 'PENTAKILL!'][Math.min(5, ev.multiKill)]! : `${kName} slain ${vName}`;
         showAnnouncer(tag);
-        pushKillFeed(`${kName} → ${vName}`);
+        pushKillFeed(`${kName} → ${vName}`, ev.killerChamp, ev.victimChamp);
         audio.playKill();
       } else if (ev.type === 'objective') {
         const label = ev.kind.toUpperCase();
@@ -261,10 +284,17 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   const spec = CHAMPION_SPECS[me.champion];
   $('hud-kda').textContent = `${me.kills}/${me.deaths}/${me.assists}`;
   $('hud-cs').textContent = `${me.cs} CS`;
-  $('hud-avatar').textContent = spec.name.slice(0, 2).toUpperCase();
-  ($('hud-avatar') as HTMLElement).style.background = spec.color;
+  if (hudChampLoaded !== me.champion) {
+    hudChampLoaded = me.champion;
+    ($<HTMLImageElement>('hud-avatar-img')).src = champAvatarUrl(me.champion);
+    ($<HTMLImageElement>('hud-passive-img')).src = skillIconUrl(me.champion, 'p');
+    $('hud-passive').title = `${spec.passiveName}: ${spec.passiveShort}`;
+    for (const key of ['q', 'w', 'e', 'r'] as AbilityKey[]) {
+      ($<HTMLImageElement>(`icon-${key}`)).src = skillIconUrl(me.champion, key);
+      $(`slot-${key}`).title = `${spec.abilities[key].name}: ${spec.abilities[key].short}`;
+    }
+  }
   $('hud-level').textContent = String(me.level);
-  $('hud-passive').title = `${spec.passiveName}: ${spec.passiveShort}`;
 
   const total = Math.max(me.maxHp, me.hp + me.shield);
   $('hud-hp-fill').style.width = `${(me.hp / total) * 100}%`;
@@ -307,8 +337,14 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
     lvlBtn.classList.toggle('hidden', !canLvl);
   }
 
-  $('sum-d-lbl').textContent = me.spellD.slice(0, 2).toUpperCase();
-  $('sum-f-lbl').textContent = me.spellF.slice(0, 2).toUpperCase();
+  const spellKey = `${me.spellD}:${me.spellF}`;
+  if (hudSpellsLoaded !== spellKey) {
+    hudSpellsLoaded = spellKey;
+    ($<HTMLImageElement>('icon-d')).src = summonerIconUrl(me.spellD);
+    ($<HTMLImageElement>('icon-f')).src = summonerIconUrl(me.spellF);
+    $('slot-d').title = me.spellD.toUpperCase();
+    $('slot-f').title = me.spellF.toUpperCase();
+  }
   for (const sk of ['d', 'f', 'ward'] as const) {
     const el = $(`cd-${sk}`);
     if (me.cd[sk] > 0) { el.textContent = String(Math.ceil(me.cd[sk] / TICK_RATE)); el.classList.remove('hidden'); }
@@ -320,8 +356,13 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   me.items.forEach((id, idx) => {
     const cell = document.createElement('div');
     cell.className = `inv-slot${id ? ' filled' : ''}`;
-    cell.textContent = id ? (ITEM_BY_ID[id]?.name.slice(0, 8) ?? id) : '';
-    cell.title = id ? `${ITEM_BY_ID[id]?.name} (Right-click in fountain to sell)` : 'Empty slot';
+    if (id) {
+      const itemName = ITEM_BY_ID[id]?.name ?? id;
+      cell.innerHTML = `<img class="inv-icon" src="${itemIconUrl(id)}" alt="${itemName}" onerror="this.remove();this.parentElement.textContent='${itemName.slice(0, 5)}'" />`;
+      cell.title = `${itemName} (Right-click in fountain to sell)`;
+    } else {
+      cell.title = 'Empty slot';
+    }
     cell.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (id) input.emit('sell_item', { itemSlot: idx });
@@ -349,7 +390,7 @@ function renderScoreboard(snap: RiftSnapshot): void {
     for (const c of snap.champions.filter((x) => x.team === team)) {
       const row = document.createElement('div');
       row.className = 'sb-row';
-      row.innerHTML = `<span><b>Lv${c.level} ${CHAMPION_SPECS[c.champion].name}</b> (${c.role.toUpperCase()})</span><span>${c.kills}/${c.deaths}/${c.assists} · ${c.cs} CS</span>`;
+      row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(c.champion)}" alt="" /><span><b>Lv${c.level} ${CHAMPION_SPECS[c.champion].name}</b> (${c.role.toUpperCase()})</span></span><span>${c.kills}/${c.deaths}/${c.assists} · ${c.cs} CS</span>`;
       el.appendChild(row);
     }
   };
@@ -368,7 +409,7 @@ function renderLobby(room: RoomStateInfo): void {
   for (const s of room.slots) {
     const row = document.createElement('div');
     row.className = 'lobby-slot';
-    row.innerHTML = `<span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span><span style="color:#93a7b8;">${s.isBot ? 'Bot' : s.playerName}</span>`;
+    row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(s.champion)}" alt="" /><span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span></span><span style="color:#93a7b8;">${s.isBot ? 'Bot' : s.playerName}</span>`;
     (s.team === 'blue' ? blueEl : redEl).appendChild(row);
   }
 }
@@ -484,7 +525,7 @@ function frame(now: number): void {
     ? (k: 'champion' | 'minion', id: number, x: number, y: number) => wsT.getInterpolatedPos(k, id, x, y)
     : (_k: 'champion' | 'minion', _id: number, x: number, y: number) => ({ x, y });
 
-  renderer.render(ctx, camera, latestSnap, input, myTeam, resolvePos);
+  renderer.render(ctx, camera, latestSnap, input, myTeam, resolvePos, meta?.slot);
   requestAnimationFrame(frame);
 }
 

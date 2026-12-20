@@ -16,16 +16,19 @@ import {
   WORLD_SIZE,
   type ChampionView,
   type MonsterView,
+  type ProjectileView,
   type RiftSnapshot,
+  type SimEvent,
   type StructureView,
   type Team
 } from '@glasswake/shared';
+import type { AssetCache } from './assets.js';
 import type { Camera } from './camera.js';
 import type { InputController } from './input.js';
 import type { RiftTileCache } from './tileCache.js';
+import { drawFourPointStar, VfxSystem } from './vfx.js';
 
 interface FloatText { x: number; y: number; text: string; color: string; at: number; }
-interface BeamFlash { ox: number; oy: number; dirX: number; dirY: number; length: number; halfWidth: number; at: number; }
 
 export type PosResolver = (kind: 'champion' | 'minion', id: number, x: number, y: number) => { x: number; y: number };
 
@@ -41,19 +44,31 @@ const AMBIENT_MOTES = Array.from({ length: 28 }, (_, i) => ({
 
 export class RiftRenderer {
   private tileCache: RiftTileCache;
+  private assets: AssetCache;
+  private vfx = new VfxSystem();
   private fowCanvas: HTMLCanvasElement;
   private fowCtx: CanvasRenderingContext2D;
   private minimapBase: HTMLCanvasElement;
+  private lastRenderMs = performance.now();
   public floatTexts: FloatText[] = [];
-  public beams: BeamFlash[] = [];
 
-  constructor(tileCache: RiftTileCache) {
+  constructor(tileCache: RiftTileCache, assets: AssetCache) {
     this.tileCache = tileCache;
+    this.assets = assets;
     this.fowCanvas = document.createElement('canvas');
     this.fowCanvas.width = GRID_DIM;
     this.fowCanvas.height = GRID_DIM;
     this.fowCtx = this.fowCanvas.getContext('2d')!;
     this.minimapBase = this.bakeMinimapBase();
+  }
+
+  public clearVfx(): void {
+    this.vfx.clear();
+    this.floatTexts.length = 0;
+  }
+
+  public handleSimEvent(ev: SimEvent): void {
+    this.vfx.handleEvent(ev);
   }
 
   private bakeMinimapBase(): HTMLCanvasElement {
@@ -103,19 +118,19 @@ export class RiftRenderer {
     if (this.floatTexts.length > 75) this.floatTexts.shift();
   }
 
-  public pushBeam(ox: number, oy: number, dirX: number, dirY: number, length: number, halfWidth: number): void {
-    this.beams.push({ ox, oy, dirX, dirY, length, halfWidth, at: performance.now() });
-  }
-
   public render(
     ctx: CanvasRenderingContext2D,
     camera: Camera,
     snap: RiftSnapshot | null,
     input: InputController,
     myTeam: Team,
-    resolvePos: PosResolver
+    resolvePos: PosResolver,
+    mySlot?: number
   ): void {
     const now = performance.now();
+    const dtSec = Math.min(0.05, Math.max(0.001, (now - this.lastRenderMs) / 1000));
+    this.lastRenderMs = now;
+    this.vfx.update(dtSec);
     ctx.save();
     ctx.setTransform(camera.dpr, 0, 0, camera.dpr, 0, 0);
     ctx.fillStyle = '#070f16';
@@ -158,43 +173,91 @@ export class RiftRenderer {
       for (const z of snap.zones) {
         ctx.save();
         if (z.kind === 'lux_e') {
-          const g = ctx.createRadialGradient(z.x, z.y, 18, z.x, z.y, z.radius);
-          g.addColorStop(0, 'rgba(255, 252, 200, 0.5)');
-          g.addColorStop(0.7, 'rgba(255, 232, 118, 0.25)');
-          g.addColorStop(1, 'rgba(255, 224, 98, 0.06)');
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+          const g = ctx.createRadialGradient(z.x, z.y, 12, z.x, z.y, z.radius);
+          g.addColorStop(0, 'rgba(255, 255, 232, 0.72)');
+          g.addColorStop(0.42, 'rgba(255, 236, 128, 0.36)');
+          g.addColorStop(0.82, 'rgba(138, 212, 255, 0.16)');
+          g.addColorStop(1, 'rgba(255, 224, 98, 0.02)');
           ctx.fillStyle = g;
-          ctx.strokeStyle = '#fff0a0';
+          ctx.beginPath(); ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2); ctx.fill();
+
+          ctx.strokeStyle = 'rgba(255, 245, 175, 0.85)';
           ctx.lineWidth = 4;
-          ctx.beginPath(); ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.beginPath(); ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2); ctx.stroke();
+
+          // Rotating golden rune ring
+          ctx.translate(z.x, z.y);
+          ctx.rotate(now * 0.0022);
+          ctx.strokeStyle = 'rgba(255, 232, 118, 0.68)';
+          ctx.lineWidth = 3;
+          ctx.setLineDash([22, 18]);
+          ctx.beginPath(); ctx.arc(0, 0, z.radius * 0.74, 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+          drawFourPointStar(ctx, 0, 0, 26 + pulse * 14, '#ffffff');
+          drawFourPointStar(ctx, 0, 0, 14 + pulse * 6, '#ffe478');
         } else if (z.kind === 'garen_e') {
-          ctx.strokeStyle = 'rgba(244, 206, 92, 0.9)';
-          ctx.fillStyle = 'rgba(244, 206, 92, 0.14)';
-          ctx.lineWidth = 6;
-          ctx.beginPath(); ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          const rot = now * 0.02;
-          ctx.strokeStyle = '#fff3b8';
-          ctx.lineWidth = 6;
-          for (let i = 0; i < 3; i++) {
-            const a = rot + (i * Math.PI * 2) / 3;
+          const rot = now * 0.026;
+          // Swirling Demacian wind ring
+          const aura = ctx.createRadialGradient(z.x, z.y, 40, z.x, z.y, z.radius);
+          aura.addColorStop(0, 'rgba(255, 224, 110, 0.04)');
+          aura.addColorStop(0.7, 'rgba(255, 212, 86, 0.16)');
+          aura.addColorStop(1, 'rgba(255, 228, 128, 0.34)');
+          ctx.fillStyle = aura;
+          ctx.beginPath(); ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2); ctx.fill();
+
+          // Twin high-speed rotating greatsword arcs
+          ctx.translate(z.x, z.y);
+          ctx.rotate(rot);
+          for (let i = 0; i < 2; i++) {
+            const baseA = i * Math.PI;
+            ctx.strokeStyle = 'rgba(255, 218, 92, 0.9)';
+            ctx.lineWidth = 14;
+            ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.arc(0, 0, z.radius - 12, baseA, baseA + 1.9); ctx.stroke();
+            ctx.strokeStyle = '#fff9de';
+            ctx.lineWidth = 6;
+            ctx.beginPath(); ctx.arc(0, 0, z.radius - 8, baseA + 0.15, baseA + 1.85); ctx.stroke();
+            // Sweeping steel blade silhouette
+            ctx.save();
+            ctx.rotate(baseA + 1.85);
+            ctx.fillStyle = '#e8f1f8';
+            ctx.strokeStyle = '#e0ad38';
+            ctx.lineWidth = 3;
             ctx.beginPath();
-            ctx.moveTo(z.x + Math.cos(a) * 38, z.y + Math.sin(a) * 38);
-            ctx.lineTo(z.x + Math.cos(a) * z.radius, z.y + Math.sin(a) * z.radius);
+            ctx.moveTo(42, -8);
+            ctx.lineTo(z.radius - 8, -10);
+            ctx.lineTo(z.radius + 10, 0);
+            ctx.lineTo(z.radius - 8, 10);
+            ctx.lineTo(42, 8);
+            ctx.closePath();
+            ctx.fill();
             ctx.stroke();
+            ctx.restore();
           }
         } else if (z.kind === 'lux_r_telegraph' || z.kind === 'ezreal_r_telegraph') {
           const ang = Math.atan2(z.dirY ?? 0, z.dirX ?? 1);
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.03);
           ctx.translate(z.x, z.y);
           ctx.rotate(ang);
-          ctx.strokeStyle = z.kind === 'lux_r_telegraph' ? '#ff6464' : '#ffd866';
-          ctx.fillStyle = z.kind === 'lux_r_telegraph' ? 'rgba(255, 100, 100, 0.2)' : 'rgba(255, 220, 100, 0.2)';
-          ctx.lineWidth = 3;
           const len = z.length ?? 2000;
           const hw = z.halfWidth ?? 55;
+          const isLux = z.kind === 'lux_r_telegraph';
+          ctx.fillStyle = isLux ? `rgba(255, 92, 92, ${0.14 + pulse * 0.14})` : `rgba(255, 224, 96, ${0.14 + pulse * 0.14})`;
           ctx.fillRect(0, -hw, len, hw * 2);
+          ctx.strokeStyle = isLux ? '#ff7070' : '#ffe066';
+          ctx.lineWidth = 3;
           ctx.strokeRect(0, -hw, len, hw * 2);
+          // Intense center charge sightline
+          ctx.strokeStyle = isLux ? '#ffe6a8' : '#ffffff';
+          ctx.lineWidth = 3 + pulse * 4;
+          ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len, 0); ctx.stroke();
         }
         ctx.restore();
       }
+
+      // Ground-layer VFX (shockwaves, dash ribbons, ground detonations)
+      this.vfx.renderUnder(ctx);
 
       // 5. Distinct Blue Order vs Red Chaos Structures
       for (const s of snap.structures) {
@@ -264,59 +327,20 @@ export class RiftRenderer {
         }
       }
 
-      // 11. Champions
+      // 11. Champions (real circular avatar portraits + active buffs & debuffs)
       for (const c of snap.champions) {
         if (!c.alive) continue;
         const p = resolvePos('champion', c.id, c.x, c.y);
-        this.drawChampion(ctx, c, p.x, p.y, myTeam);
+        this.drawChampion(ctx, c, p.x, p.y, myTeam, now, mySlot !== undefined && c.slot === mySlot);
       }
 
-      // 12. Projectiles
+      // 12. Enhanced Projectiles + trailing sparks
       for (const p of snap.projectiles) {
-        ctx.save();
-        if (p.kind === 'ezreal_r') {
-          const ang = Math.atan2(p.dirY, p.dirX);
-          ctx.translate(p.x, p.y);
-          ctx.rotate(ang);
-          ctx.fillStyle = 'rgba(255, 224, 92, 0.88)';
-          ctx.beginPath(); ctx.arc(0, 0, p.radius, -Math.PI / 2, Math.PI / 2); ctx.fill();
-        } else if (p.kind === 'ahri_q') {
-          ctx.fillStyle = '#7fe8ff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.arc(p.x, p.y, 18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        } else if (p.kind === 'ahri_e') {
-          ctx.fillStyle = '#ff6cb8';
-          ctx.beginPath(); ctx.arc(p.x, p.y, 14, 0, Math.PI * 2); ctx.fill();
-        } else if (p.kind === 'lux_q' || p.kind === 'lux_w') {
-          ctx.fillStyle = '#fff6b0'; ctx.strokeStyle = '#75c8ff'; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.arc(p.x, p.y, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        } else if (p.kind === 'ezreal_q') {
-          ctx.fillStyle = '#9cf5ff';
-          ctx.beginPath(); ctx.arc(p.x, p.y, 12, 0, Math.PI * 2); ctx.fill();
-        } else if (p.kind === 'ezreal_w') {
-          ctx.strokeStyle = '#ffdf6b'; ctx.lineWidth = 5;
-          ctx.beginPath(); ctx.arc(p.x, p.y, 16, 0, Math.PI * 2); ctx.stroke();
-        } else {
-          ctx.fillStyle = p.kind === 'turret_bolt' ? '#ffd06b' : p.team === 'blue' ? '#9fd4ff' : '#ffaca3';
-          ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2); ctx.fill();
-        }
-        ctx.restore();
+        this.drawProjectile(ctx, p, now);
       }
 
-      // 13. Beam flash VFX (Lux Final Spark!)
-      this.beams = this.beams.filter((b) => now - b.at < 360);
-      for (const b of this.beams) {
-        const t = (now - b.at) / 360;
-        const ang = Math.atan2(b.dirY, b.dirX);
-        ctx.save();
-        ctx.translate(b.ox, b.oy);
-        ctx.rotate(ang);
-        ctx.globalAlpha = 1 - t;
-        ctx.fillStyle = '#fff9c4';
-        ctx.fillRect(0, -b.halfWidth, b.length, b.halfWidth * 2);
-        ctx.fillStyle = '#ff6b6b';
-        ctx.fillRect(0, -b.halfWidth * 0.4, b.length, b.halfWidth * 0.8);
-        ctx.restore();
-      }
+      // 13. Over-unit VFX (giant Garen sword, Lux Final Spark beam, slash arcs, bursts, particles)
+      this.vfx.renderOver(ctx);
 
       // 14. Ambient jungle fireflies
       for (const m of AMBIENT_MOTES) {
@@ -358,7 +382,146 @@ export class RiftRenderer {
     }
 
     ctx.restore();
-    if (snap) this.drawMinimap(ctx, camera, snap, myTeam);
+    if (snap) this.drawMinimap(ctx, camera, snap, myTeam, mySlot);
+    ctx.restore();
+  }
+
+  private drawProjectile(ctx: CanvasRenderingContext2D, p: ProjectileView, now: number): void {
+    const ang = Math.atan2(p.dirY, p.dirX);
+    ctx.save();
+
+    if (p.kind === 'ezreal_r') {
+      // Massive sweeping golden Trueshot Barrage crescent wave
+      ctx.translate(p.x, p.y);
+      ctx.rotate(ang);
+      ctx.shadowColor = '#ffd84d';
+      ctx.shadowBlur = 22;
+      const tail = ctx.createLinearGradient(-150, 0, 20, 0);
+      tail.addColorStop(0, 'rgba(255, 210, 70, 0)');
+      tail.addColorStop(1, 'rgba(255, 232, 120, 0.72)');
+      ctx.fillStyle = tail;
+      ctx.beginPath(); ctx.ellipse(-55, 0, 88, p.radius * 0.9, 0, 0, Math.PI * 2); ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 224, 92, 0.92)';
+      ctx.beginPath(); ctx.arc(0, 0, p.radius, -Math.PI * 0.56, Math.PI * 0.56); ctx.quadraticCurveTo(p.radius * 0.25, 0, 0, -p.radius * 0.98); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(8, 0, p.radius * 0.72, -Math.PI * 0.48, Math.PI * 0.48); ctx.quadraticCurveTo(p.radius * 0.28, 0, 8, -p.radius * 0.7); ctx.closePath(); ctx.fill();
+      if (Math.random() < 0.75) this.vfx.spawnOrbTrail(p.x, p.y, '#ffe478', 8);
+    } else if (p.kind === 'ahri_q') {
+      // Cyan outbound / Fiery white-gold true-damage return!
+      const isRet = Boolean(p.returning);
+      const outer = isRet ? 'rgba(255, 214, 92, 0.45)' : 'rgba(92, 224, 255, 0.45)';
+      const mid = isRet ? '#ffea80' : '#6de8ff';
+      const grad = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, 34);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.55, mid);
+      grad.addColorStop(1, outer.replace('0.45', '0'));
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 34, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = mid;
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 16, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      this.vfx.spawnOrbTrail(p.x, p.y, mid, 6);
+    } else if (p.kind === 'ahri_e') {
+      // Glowing pink Charm heart projectile
+      ctx.translate(p.x, p.y);
+      ctx.rotate(ang + Math.PI / 2);
+      ctx.shadowColor = '#ff5cb8';
+      ctx.shadowBlur = 16;
+      drawHeart(ctx, 0, 0, 17, '#ff6ec2', '#ffd6ef');
+      this.vfx.spawnOrbTrail(p.x, p.y, '#ff88ce', 5);
+    } else if (p.kind === 'lee_q') {
+      // Crisp cyan sonic wave crescent
+      ctx.translate(p.x, p.y);
+      ctx.rotate(ang);
+      ctx.shadowColor = '#5ce8ff';
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = '#6ce8ff';
+      ctx.lineWidth = 9;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(-6, 0, 22, -1.05, 1.05); ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(-2, 0, 16, -0.85, 0.85); ctx.stroke();
+      this.vfx.spawnOrbTrail(p.x, p.y, '#6ce8ff', 4.5);
+    } else if (p.kind === 'ezreal_q') {
+      // Sleek cyan-gold Mystic Shot spear bolt
+      ctx.translate(p.x, p.y);
+      ctx.rotate(ang);
+      ctx.shadowColor = '#7cf5ff';
+      ctx.shadowBlur = 14;
+      const g = ctx.createLinearGradient(-46, 0, 18, 0);
+      g.addColorStop(0, 'rgba(110, 232, 255, 0)');
+      g.addColorStop(1, '#fff3a0');
+      ctx.strokeStyle = g;
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-46, 0); ctx.lineTo(14, 0); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(24, 0);
+      ctx.lineTo(-8, -9);
+      ctx.lineTo(-2, 0);
+      ctx.lineTo(-8, 9);
+      ctx.closePath();
+      ctx.fill();
+    } else if (p.kind === 'ezreal_w') {
+      // Spinning golden-cyan Essence Flux ring
+      ctx.translate(p.x, p.y);
+      ctx.rotate(now * 0.015);
+      ctx.shadowColor = '#ffdf6b';
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#7ef2ff';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 10]);
+      ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (p.kind === 'lux_q') {
+      // Twin-helix luminous Light Binding sphere
+      ctx.translate(p.x, p.y);
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.5, '#fff09c');
+      grad.addColorStop(1, 'rgba(117, 200, 255, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(0, 0, 28, 0, Math.PI * 2); ctx.fill();
+      ctx.rotate(now * 0.018);
+      ctx.strokeStyle = '#8ad6ff';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.ellipse(0, 0, 22, 9, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.rotate(Math.PI / 2);
+      ctx.strokeStyle = '#fff5b0';
+      ctx.beginPath(); ctx.ellipse(0, 0, 22, 9, 0, 0, Math.PI * 2); ctx.stroke();
+      this.vfx.spawnOrbTrail(p.x, p.y, '#fff29c', 5);
+    } else if (p.kind === 'lux_w') {
+      // Rapidly spinning prismatic wand
+      ctx.translate(p.x, p.y);
+      ctx.rotate(now * 0.028);
+      ctx.shadowColor = '#fff0a0';
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = 'rgba(255, 246, 176, 0.55)';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#fff9d6';
+      ctx.strokeStyle = '#8fd8ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(-24, -5, 48, 10, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill();
+    } else {
+      const col = p.kind === 'turret_bolt' ? '#ffd06b' : p.team === 'blue' ? '#9fd4ff' : '#ffaca3';
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.radius * 0.45, 0, Math.PI * 2); ctx.fill();
+    }
+
     ctx.restore();
   }
 
@@ -598,72 +761,179 @@ export class RiftRenderer {
     this.drawBar(ctx, mo.x, mo.y - mo.radius - 14, mo.campKind === 'baron' || mo.campKind === 'dragon' ? 96 : 56, 7, mo.hp, mo.maxHp, 0, mo.campKind === 'baron' ? '#b86dff' : '#f0a63a');
   }
 
-  private drawChampion(ctx: CanvasRenderingContext2D, c: ChampionView, x: number, y: number, myTeam: Team): void {
+  private drawChampion(
+    ctx: CanvasRenderingContext2D,
+    c: ChampionView,
+    x: number,
+    y: number,
+    myTeam: Team,
+    now: number,
+    isSelf: boolean
+  ): void {
     const spec = CHAMPION_SPECS[c.champion];
     const teamCol = c.team === 'blue' ? BLUE : RED;
     const ang = Math.atan2(c.facingY, c.facingX);
+    const img = this.assets.getChampionImg(c.champion);
 
     ctx.save();
     ctx.translate(x, y);
-    if (c.inBush) ctx.globalAlpha = 0.62;
+    if (c.inBush) ctx.globalAlpha = 0.65;
 
-    if (c.blueBuff) {
-      ctx.strokeStyle = '#5eb8ff'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(0, 0, c.radius + 9, 0, Math.PI * 2); ctx.stroke();
-    }
-    if (c.redBuff) {
-      ctx.strokeStyle = '#ff6d4a'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(0, 0, c.radius + 14, 0, Math.PI * 2); ctx.stroke();
-    }
+    // Recall vertical holographic pillar & rune ring
     if (c.recalling) {
-      ctx.strokeStyle = '#7fe8ff'; ctx.lineWidth = 3; ctx.setLineDash([8, 6]);
-      ctx.beginPath(); ctx.arc(0, 0, c.radius + 18, 0, Math.PI * 2); ctx.stroke();
+      const colGrad = ctx.createLinearGradient(-34, 0, 34, 0);
+      colGrad.addColorStop(0, 'rgba(110, 224, 255, 0)');
+      colGrad.addColorStop(0.5, 'rgba(130, 232, 255, 0.36)');
+      colGrad.addColorStop(1, 'rgba(110, 224, 255, 0)');
+      ctx.fillStyle = colGrad;
+      ctx.fillRect(-34, -135, 68, 160);
+      ctx.strokeStyle = '#7fe8ff';
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([10, 6]);
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 18 + Math.sin(now * 0.01) * 3, now * 0.004, now * 0.004 + Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
     }
 
+    // Active buffs (Blue / Red / Baron)
+    if (c.baronBuff) {
+      ctx.strokeStyle = 'rgba(196, 118, 255, 0.9)';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 19, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (c.blueBuff) {
+      ctx.strokeStyle = '#5eb8ff'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 9, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (c.redBuff) {
+      ctx.strokeStyle = '#ff6d4a'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 14, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Garen Q speed & blade aura
+    if (c.garenQActive) {
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 5;
+      ctx.shadowColor = '#ffd84d';
+      ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
     // Contact shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath(); ctx.arc(4, 6, c.radius, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.arc(4, 7, c.radius + 1, 0, Math.PI * 2); ctx.fill();
 
+    // Directional facing chevron outside the avatar ring (keeps face upright!)
+    ctx.save();
     ctx.rotate(ang);
-    ctx.fillStyle = spec.color;
-    ctx.strokeStyle = teamCol;
-    ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.arc(0, 0, c.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = isSelf ? '#f0d38c' : teamCol;
+    ctx.strokeStyle = '#08121a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(c.radius + 13, 0);
+    ctx.lineTo(c.radius + 2, -8);
+    ctx.lineTo(c.radius + 2, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
 
-    if (c.champion === 'garen') {
-      ctx.fillStyle = '#e8c468'; ctx.fillRect(10, 12, 36, 9);
-    } else if (c.champion === 'ahri') {
+    // Clipped circular real champion avatar portrait
+    const avatarR = c.radius - 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, avatarR, 0, Math.PI * 2);
+    ctx.clip();
+    if (img) {
+      ctx.drawImage(img, -avatarR, -avatarR, avatarR * 2, avatarR * 2);
+    } else {
+      ctx.fillStyle = spec.color;
+      ctx.fillRect(-avatarR, -avatarR, avatarR * 2, avatarR * 2);
       ctx.fillStyle = '#fff';
-      for (const a of [-0.6, 0, 0.6]) {
-        ctx.beginPath(); ctx.ellipse(-26, Math.sin(a) * 18, 12, 5, a, 0, Math.PI * 2); ctx.fill();
+      ctx.font = 'bold 16px system-ui';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(spec.name.slice(0, 2).toUpperCase(), 0, 1);
+    }
+    ctx.restore();
+
+    // Outer metallic bevel + team-colored ring
+    ctx.strokeStyle = '#070f16';
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.arc(0, 0, c.radius, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = teamCol;
+    ctx.lineWidth = 4.5;
+    ctx.beginPath(); ctx.arc(0, 0, c.radius, 0, Math.PI * 2); ctx.stroke();
+    if (isSelf) {
+      ctx.strokeStyle = '#f0d38c';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 3, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Garen W golden shield dome
+    if (c.garenWActive) {
+      ctx.fillStyle = 'rgba(255, 224, 102, 0.22)';
+      ctx.strokeStyle = '#ffe98a';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+
+    // Ignite flames orbiting target
+    if (c.ignited) {
+      for (let i = 0; i < 3; i++) {
+        const a = now * 0.012 + (i * Math.PI * 2) / 3;
+        const fx = Math.cos(a) * (c.radius + 6);
+        const fy = Math.sin(a) * (c.radius + 6) - Math.abs(Math.sin(now * 0.02 + i)) * 8;
+        ctx.fillStyle = i % 2 === 0 ? '#ff6e2a' : '#ffd447';
+        ctx.beginPath(); ctx.arc(fx, fy, 6, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.fillStyle = '#7fe8ff';
-      ctx.beginPath(); ctx.arc(28, 10, 7, 0, Math.PI * 2); ctx.fill();
-    } else if (c.champion === 'ezreal') {
-      ctx.fillStyle = '#ffe17d'; ctx.fillRect(18, 6, 18, 10);
-    } else if (c.champion === 'lux') {
-      ctx.fillStyle = '#fff6b0'; ctx.fillRect(6, 12, 34, 5);
-      ctx.beginPath(); ctx.arc(40, 14, 7, 0, Math.PI * 2); ctx.fill();
-    } else if (c.champion === 'lee_sin') {
-      ctx.fillStyle = '#f0b85e'; ctx.fillRect(-10, -24, 6, 48);
+    }
+
+    // Active marks ON this champion (Lee Q, Ezreal W, Lux Passive)
+    if (c.markedByLeeQ) {
+      const p = 0.5 + 0.5 * Math.sin(now * 0.018);
+      ctx.strokeStyle = '#63e8ff';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 12 + p * 6, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (c.markedByEzrealW) {
+      ctx.save();
+      ctx.rotate(now * 0.008);
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 15, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+    if (c.markedByLuxP) {
+      drawFourPointStar(ctx, 0, -c.radius - 36 + Math.sin(now * 0.01) * 4, 11 + Math.sin(now * 0.02) * 3, '#fff6b0');
+    }
+    if (c.rooted) {
+      ctx.strokeStyle = '#ffe88a';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.ellipse(0, 8, c.radius + 12, 11, 0.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(0, 8, c.radius + 12, 11, -0.2, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (c.charmed) {
+      drawHeart(ctx, 0, -c.radius - 38 + Math.sin(now * 0.012) * 5, 11, '#ff6ec2', '#ffd6ef');
     }
     ctx.restore();
 
     const barCol = c.team === myTeam ? '#3cd07d' : '#eb5e55';
-    this.drawBar(ctx, x, y - c.radius - 18, 72, 9, c.hp, c.maxHp, c.shield, barCol);
+    this.drawBar(ctx, x, y - c.radius - 19, 74, 9, c.hp, c.maxHp, c.shield, barCol);
     ctx.fillStyle = '#0c1520';
-    ctx.fillRect(x - 48, y - c.radius - 20, 15, 13);
+    ctx.fillRect(x - 50, y - c.radius - 21, 16, 13);
     ctx.fillStyle = '#f0d38c';
     ctx.font = 'bold 10px system-ui';
     ctx.textAlign = 'center';
-    ctx.fillText(String(c.level), x - 40.5, y - c.radius - 10);
+    ctx.fillText(String(c.level), x - 42, y - c.radius - 11);
 
     const cc = c.airborne ? 'AIRBORNE' : c.stunned ? 'STUN' : c.charmed ? 'CHARM' : c.rooted ? 'ROOT' : c.silenced ? 'SILENCE' : '';
     if (cc) {
       ctx.fillStyle = '#fff0a0';
       ctx.font = 'bold 11px system-ui';
-      ctx.fillText(cc, x, y - c.radius - 24);
+      ctx.textAlign = 'center';
+      ctx.fillText(cc, x, y - c.radius - 25);
     }
   }
 
@@ -705,7 +975,7 @@ export class RiftRenderer {
     }
   }
 
-  private drawMinimap(ctx: CanvasRenderingContext2D, camera: Camera, snap: RiftSnapshot, myTeam: Team): void {
+  private drawMinimap(ctx: CanvasRenderingContext2D, camera: Camera, snap: RiftSnapshot, myTeam: Team, mySlot?: number): void {
     const mm = camera.getMinimapRect();
     const s = mm.size / WORLD_SIZE;
 
@@ -731,12 +1001,25 @@ export class RiftRenderer {
     }
     for (const c of snap.champions) {
       if (!c.alive) continue;
-      ctx.fillStyle = c.team === myTeam ? '#fff' : RED;
-      ctx.strokeStyle = c.team === 'blue' ? BLUE : RED;
-      ctx.lineWidth = 1.5;
+      const mx = mm.x + c.x * s;
+      const my = mm.y + c.y * s;
+      const r = 7.5;
+      const img = this.assets.getChampionImg(c.champion);
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(mm.x + c.x * s, mm.y + c.y * s, 4.5, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.arc(mx, my, r, 0, Math.PI * 2);
+      ctx.clip();
+      if (img) {
+        ctx.drawImage(img, mx - r, my - r, r * 2, r * 2);
+      } else {
+        ctx.fillStyle = CHAMPION_SPECS[c.champion].color;
+        ctx.fillRect(mx - r, my - r, r * 2, r * 2);
+      }
+      ctx.restore();
+      ctx.strokeStyle = mySlot !== undefined && c.slot === mySlot ? '#ffffff' : c.team === 'blue' ? BLUE : RED;
+      ctx.lineWidth = mySlot !== undefined && c.slot === mySlot ? 2.2 : 1.7;
+      ctx.beginPath();
+      ctx.arc(mx, my, r, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.strokeStyle = '#f0d38c';
@@ -744,4 +1027,21 @@ export class RiftRenderer {
     ctx.strokeRect(mm.x + camera.worldLeft * s, mm.y + camera.worldTop * s, camera.viewWidth * s, camera.viewHeight * s);
     ctx.restore();
   }
+}
+
+function drawHeart(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, fill: string, core: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(0, size * 0.65);
+  ctx.bezierCurveTo(-size * 1.15, size * 0.1, -size * 1.05, -size * 0.9, 0, -size * 0.25);
+  ctx.bezierCurveTo(size * 1.05, -size * 0.9, size * 1.15, size * 0.1, 0, size * 0.65);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(-size * 0.28, -size * 0.18, size * 0.18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
