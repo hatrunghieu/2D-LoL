@@ -116,6 +116,11 @@ export interface ComputedStats {
   abilityHaste: number;
   critChance: number;
   lifeSteal: number;
+  tenacity: number;
+  armorPenPct: number;
+  magicPenFlat: number;
+  magicPenPct: number;
+  critDamage: number;
 }
 
 export interface ChampionEntity {
@@ -170,6 +175,8 @@ export interface ChampionEntity {
   lastDamagers: Array<{ champId: number; tick: number }>;
   multiKillCount: number;
   lastKillTick: number;
+  killStreak: number;
+  deathStreak: number;
   // Buffs & passive states
   blueBuffTicks: number;
   redBuffTicks: number;
@@ -177,6 +184,9 @@ export interface ChampionEntity {
   igniteTicks: number;
   igniteSourceId: number | null;
   igniteDps: number;
+  redBurnTicks: number;
+  redBurnSourceId: number | null;
+  redBurnDps: number;
   healMsTicks: number;
   exhaustTicks: number;
   ghostTicks: number;
@@ -259,6 +269,7 @@ export interface StructureEntity {
   aggroChampId: number | null;
   aggroExpiresTick: number;
   consecutiveChampHits: number;
+  lastMinionNearbyTick: number;
   markedByEzrealWOwnerId: number | null;
   markedByEzrealWTicks: number;
 }
@@ -421,6 +432,7 @@ export type SimEvent =
       victimTeam: Team;
       firstBlood: boolean;
       multiKill: number;
+      bountyGold?: number;
     }
   | {
       type: 'objective';

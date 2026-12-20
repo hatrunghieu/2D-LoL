@@ -122,6 +122,7 @@ export const TURRET_RADIUS = 46;
 export const TURRET_PERIOD_TICKS = 28;
 export const TURRET_AGGRO_TICKS = 75;
 export const TURRET_BOLT_SPEED = 1100;
+export const BACKDOOR_GRACE_TICKS = 3 * TICK_RATE; // 3s grace after last minion dies
 export const INHIB_RADIUS = 48;
 export const NEXUS_RADIUS = 72;
 
@@ -182,9 +183,41 @@ export function oppositeTeam(team: Team): Team {
   return team === 'blue' ? 'red' : 'blue';
 }
 
+export function computeStatAtLevel(base: number, growth: number, level: number): number {
+  const n = Math.max(0, level - 1);
+  return base + growth * n * (0.7025 + 0.0175 * n);
+}
+
+export function computeEffectiveMoveSpeed(rawMs: number): number {
+  if (rawMs > 490) return rawMs * 0.5 + 230;
+  if (rawMs > 415) return rawMs * 0.8 + 83;
+  if (rawMs < 220) return 110 + Math.max(0, rawMs) * 0.5;
+  return rawMs;
+}
+
+export function computeEffectiveResist(
+  baseResist: number,
+  flatRed: number,
+  pctRed: number,
+  pctPen: number,
+  flatPen: number
+): number {
+  let r = baseResist - flatRed;
+  if (r > 0) r *= 1 - Math.min(0.9, Math.max(0, pctRed));
+  if (r > 0) r *= 1 - Math.min(0.9, Math.max(0, pctPen));
+  if (r > 0) r = Math.max(0, r - Math.max(0, flatPen));
+  return r;
+}
+
 export function computeMitigatedDamage(raw: number, resist: number): number {
-  const r = Math.max(0, resist);
-  return Math.max(1, Math.floor((raw * 100) / (100 + r)));
+  if (resist >= 0) {
+    return Math.max(1, Math.floor((raw * 100) / (100 + resist)));
+  }
+  return Math.max(1, Math.floor(raw * (2 - 100 / (100 - resist))));
+}
+
+export function applyTenacity(ticks: number, tenacity: number): number {
+  return Math.max(1, Math.round(ticks * (1 - Math.min(0.75, Math.max(0, tenacity)))));
 }
 
 export function computeCooldownTicks(baseSeconds: number, abilityHaste: number): number {

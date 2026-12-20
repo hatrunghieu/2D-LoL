@@ -90,13 +90,19 @@ export class RiftBotAI {
 
     const enemyTeam = oppositeTeam(this.team);
     const hpRatio = me.hp / me.maxHp;
+    const enemyChamps = obs.champions.filter((c) => c.alive && c.team === enemyTeam);
 
-    // 3. Retreat & heal if critically low
+    // 3. Retreat & heal if critically low (use Recall when safely away from enemies)
     if (hpRatio < 0.24) this.recallingLow = true;
     if (this.recallingLow) {
       if (hpRatio >= 0.85) {
         this.recallingLow = false;
       } else {
+        const threatClose = enemyChamps.some((e) => dist(me.x, me.y, e.x, e.y) < 900);
+        if (!threatClose && !inFountain && !me.recalling) {
+          out.push(this.emit('recall'));
+          return out;
+        }
         out.push(this.emit('move', { x: fountain.x, y: fountain.y }));
         return out;
       }
@@ -114,7 +120,6 @@ export class RiftBotAI {
     }
 
     const spec = CHAMPION_SPECS[this.champion];
-    const enemyChamps = obs.champions.filter((c) => c.alive && c.team === enemyTeam);
     const enemyMinions = obs.minions.filter((m) => m.alive && m.team === enemyTeam);
     const allyMinions = obs.minions.filter((m) => m.alive && m.team === this.team);
     // Regroup under a friendly tower instead of returning alone into a duo.
@@ -147,6 +152,25 @@ export class RiftBotAI {
 
     if (nearEnemy && !underUnsafeTurret(me.x, me.y)) {
       const d = dist(me.x, me.y, nearEnemy.x, nearEnemy.y);
+      const enemyHpRatio = nearEnemy.hp / nearEnemy.maxHp;
+
+      // Smart Summoner Spell usage (Heal / Ignite / Exhaust / Ghost)
+      for (const [spell, cdKey, intent] of [
+        [me.spellD, 'd', 'cast_d'],
+        [me.spellF, 'f', 'cast_f']
+      ] as const) {
+        if (me.cd[cdKey] > 0) continue;
+        if (spell === 'heal' && hpRatio < 0.35 && d <= 650) {
+          out.push(this.emit(intent));
+        } else if (spell === 'ignite' && enemyHpRatio < 0.35 && d <= 500) {
+          out.push(this.emit(intent, { targetId: nearEnemy.id }));
+        } else if (spell === 'exhaust' && hpRatio < 0.65 && d <= 480) {
+          out.push(this.emit(intent, { targetId: nearEnemy.id }));
+        } else if (spell === 'ghost' && hpRatio > 0.5 && enemyHpRatio < 0.45 && d >= 320 && d <= 700) {
+          out.push(this.emit(intent));
+        }
+      }
+
       if (this.champion === 'garen') {
         if (me.ranks.r > 0 && me.cd.r === 0 && nearEnemy.hp / nearEnemy.maxHp < 0.35 && d <= 400) {
           out.push(this.emit('cast_r', { targetId: nearEnemy.id }));

@@ -196,8 +196,12 @@ function renderShop(): void {
     const owned = !item.consumableHeal && me.items.includes(item.id);
     const btn = document.createElement('button');
     btn.className = `item-card${me.gold < item.cost || !inFountain ? ' unaffordable' : ''}`;
+    const pctKeys = new Set(['attackSpeed', 'critChance', 'lifeSteal', 'tenacity', 'armorPenPct', 'magicPenPct']);
     const statsStr = Object.entries(item.stats)
-      .map(([k, v]) => `+${v}${k === 'attackSpeed' || k === 'critChance' || k === 'lifeSteal' ? '%' : ''} ${k.toUpperCase()}`)
+      .map(([k, v]) => {
+        if (pctKeys.has(k)) return `+${Math.round(Number(v) * 100)}% ${k.replace(/Pct$/, '').toUpperCase()}`;
+        return `+${v} ${k.replace(/Flat$/, '').toUpperCase()}`;
+      })
       .join(' · ');
     btn.innerHTML = `
       <img class="item-card-icon" src="${itemIconUrl(item.id)}" alt="" onerror="this.style.display='none'" />
@@ -272,9 +276,16 @@ function wireTransport(t: IGameTransport): void {
       } else if (ev.type === 'kill_champ') {
         const kName = CHAMPION_SPECS[ev.killerChamp].name;
         const vName = CHAMPION_SPECS[ev.victimChamp].name;
-        const tag = ev.firstBlood ? 'FIRST BLOOD!' : ev.multiKill >= 2 ? ['', '', 'DOUBLE KILL!', 'TRIPLE KILL!', 'QUADRA KILL!', 'PENTAKILL!'][Math.min(5, ev.multiKill)]! : `${kName} slain ${vName}`;
+        const bounty = ev.bountyGold ?? 0;
+        const tag = ev.firstBlood
+          ? 'FIRST BLOOD!'
+          : bounty > 0
+            ? `SHUTDOWN! (+${bounty}g)`
+            : ev.multiKill >= 2
+              ? ['', '', 'DOUBLE KILL!', 'TRIPLE KILL!', 'QUADRA KILL!', 'PENTAKILL!'][Math.min(5, ev.multiKill)]!
+              : `${kName} slain ${vName}`;
         showAnnouncer(tag);
-        pushKillFeed(`${kName} → ${vName}`, ev.killerChamp, ev.victimChamp);
+        pushKillFeed(bounty > 0 ? `${kName} → ${vName} (+${bounty}g)` : `${kName} → ${vName}`, ev.killerChamp, ev.victimChamp);
         audio.playKill();
       } else if (ev.type === 'objective') {
         const label = ev.kind.toUpperCase();

@@ -1,5 +1,7 @@
 import { CHAMPION_SPECS } from './champions.js';
 import {
+  applyTenacity,
+  BACKDOOR_GRACE_TICKS,
   BARON_BUFF_TICKS,
   BARON_FIRST_TICK,
   BARON_RECALL_TICKS,
@@ -10,7 +12,10 @@ import {
   CAMP_RESPAWN_TICKS,
   CHAMPION_BY_ROLE,
   computeCooldownTicks,
+  computeEffectiveMoveSpeed,
+  computeEffectiveResist,
   computeMitigatedDamage,
+  computeStatAtLevel,
   DRAGON_FIRST_TICK,
   DRAGON_RESPAWN_TICKS,
   FOUNTAIN_HEAL_PCT_PER_SEC,
@@ -250,6 +255,7 @@ export class RiftSimulation {
         aggroChampId: null,
         aggroExpiresTick: 0,
         consecutiveChampHits: 0,
+        lastMinionNearbyTick: -9999,
         markedByEzrealWOwnerId: null,
         markedByEzrealWTicks: 0
       });
@@ -364,12 +370,17 @@ export class RiftSimulation {
         lastDamagers: [],
         multiKillCount: 0,
         lastKillTick: -9999,
+        killStreak: 0,
+        deathStreak: 0,
         blueBuffTicks: 0,
         redBuffTicks: 0,
         baronBuffTicks: 0,
         igniteTicks: 0,
         igniteSourceId: null,
         igniteDps: 0,
+        redBurnTicks: 0,
+        redBurnSourceId: null,
+        redBurnDps: 0,
         healMsTicks: 0,
         exhaustTicks: 0,
         ghostTicks: 0,
@@ -461,24 +472,29 @@ export class RiftSimulation {
     leeFlurryStacks: number
   ): ComputedStats {
     const spec = CHAMPION_SPECS[champion];
-    const lvlBonus = Math.max(0, level - 1);
     const dragons = team === 'blue' ? this.blueDragons : this.redDragons;
     const dragonMult = 1 + dragons * 0.06;
 
-    let maxHp = spec.baseHp + spec.hpPerLevel * lvlBonus;
-    let maxResource = spec.baseResource + spec.resourcePerLevel * lvlBonus;
-    let ad = spec.baseAd + spec.adPerLevel * lvlBonus;
+    let maxHp = computeStatAtLevel(spec.baseHp, spec.hpPerLevel, level);
+    let maxResource = computeStatAtLevel(spec.baseResource, spec.resourcePerLevel, level);
+    let ad = computeStatAtLevel(spec.baseAd, spec.adPerLevel, level);
     let ap = 0;
-    let armor = spec.baseArmor + spec.armorPerLevel * lvlBonus;
-    let mr = spec.baseMr + spec.mrPerLevel * lvlBonus;
-    let bonusAs = spec.asPerLevel * lvlBonus;
+    let armor = computeStatAtLevel(spec.baseArmor, spec.armorPerLevel, level);
+    let mr = computeStatAtLevel(spec.baseMr, spec.mrPerLevel, level);
+    let bonusAs = computeStatAtLevel(0, spec.asPerLevel, level);
     let moveSpeed = spec.moveSpeed;
     let abilityHaste = dragons * 5;
     let critChance = 0;
     let lifeSteal = 0;
+    let tenacityRem = 1;
+    let armorPenRem = 1;
+    let magicPenRem = 1;
+    let magicPenFlat = 0;
+    let critDamage = 1.75;
 
     for (const id of items) {
       if (!id) continue;
+      if (id === 'infinity_edge') critDamage = 2.1;
       const item = ITEM_BY_ID[id];
       if (!item) continue;
       const st = item.stats;
@@ -493,6 +509,10 @@ export class RiftSimulation {
       if (st.abilityHaste) abilityHaste += st.abilityHaste;
       if (st.critChance) critChance += st.critChance;
       if (st.lifeSteal) lifeSteal += st.lifeSteal;
+      if (st.tenacity) tenacityRem *= 1 - st.tenacity;
+      if (st.armorPenPct) armorPenRem *= 1 - st.armorPenPct;
+      if (st.magicPenPct) magicPenRem *= 1 - st.magicPenPct;
+      if (st.magicPenFlat) magicPenFlat += st.magicPenFlat;
     }
 
     if (baronTicks > 0) {
@@ -513,8 +533,46 @@ export class RiftSimulation {
       moveSpeed: Math.round(moveSpeed * (1 + dragons * 0.03)),
       abilityHaste,
       critChance: Math.min(1, critChance),
-      lifeSteal: Math.min(0.4, lifeSteal)
+      lifeSteal: Math.min(0.4, lifeSteal),
+      tenacity: Math.min(0.75, 1 - tenacityRem),
+      armorPenPct: Math.min(0.75, 1 - armorPenRem),
+      magicPenFlat,
+      magicPenPct: Math.min(0.75, 1 - magicPenRem),
+      critDamage
     };
+  }
+
+  private healChampion(ch: ChampionEntity, rawAmount: number, events?: SimEvent[], emitEvent = false): number {
+    if (!ch.alive || rawAmount <= 0) return 0;
+    const amt = Math.round(rawAmount * (ch.igniteTicks > 0 ? 0.6 : 1));
+    if (amt <= 0) return 0;
+    const prev = ch.hp;
+    ch.hp = Math.min(ch.maxHp, ch.hp + amt);
+    const actual = ch.hp - prev;
+    if (emitEvent && events && actual > 0) {
+      events.push({ type: 'heal', tick: this.tick, targetId: ch.id, amount: actual, x: ch.x, y: ch.y });
+    }
+    return actual;
+  }
+
+  private applyTimedCC(
+    target: AnyUnit,
+    kind: 'stun' | 'root' | 'silence' | 'charm' | 'slow',
+    baseTicks: number,
+    extra?: { sourceId?: number; slowPct?: number }
+  ): void {
+    if (target.kind === 'structure') return;
+    const ticks = target.kind === 'champion' ? applyTenacity(baseTicks, target.stats.tenacity) : baseTicks;
+    if (kind === 'stun') target.cc.stunTicks = Math.max(target.cc.stunTicks, ticks);
+    else if (kind === 'root') target.cc.rootTicks = Math.max(target.cc.rootTicks, ticks);
+    else if (kind === 'silence') target.cc.silenceTicks = Math.max(target.cc.silenceTicks, ticks);
+    else if (kind === 'charm') {
+      target.cc.charmTicks = Math.max(target.cc.charmTicks, ticks);
+      if (extra?.sourceId !== undefined) target.cc.charmSourceId = extra.sourceId;
+    } else if (kind === 'slow') {
+      target.cc.slowPct = Math.max(target.cc.slowPct, extra?.slowPct ?? 0.3);
+      target.cc.slowTicks = Math.max(target.cc.slowTicks, ticks);
+    }
   }
 
   public refreshChampionStats(ch: ChampionEntity): void {
@@ -745,7 +803,7 @@ export class RiftSimulation {
       // Garen passive: Perseverance (+3% max HP/s after 6s out of combat)
       if (ch.champion === 'garen' && this.tick - ch.lastDamagedByChampTick > 6 * TICK_RATE && ch.hp < ch.maxHp) {
         if (this.tick % 15 === 0) {
-          ch.hp = Math.min(ch.maxHp, ch.hp + Math.round(ch.maxHp * 0.015));
+          this.healChampion(ch, Math.round(ch.maxHp * 0.015));
         }
       }
 
@@ -764,6 +822,14 @@ export class RiftSimulation {
         if (ch.igniteTicks % 30 === 0 && ch.igniteSourceId !== null) {
           const src = this.champions.find((x) => x.id === ch.igniteSourceId);
           this.applyDamage(ch.igniteSourceId, src?.team ?? oppositeTeam(ch.team), ch, ch.igniteDps, 'true', false, false, events);
+        }
+      }
+      // Red Buff True-Damage Burn DoT
+      if (ch.redBurnTicks > 0) {
+        ch.redBurnTicks--;
+        if (ch.redBurnTicks % 30 === 0 && ch.redBurnSourceId !== null) {
+          const src = this.champions.find((x) => x.id === ch.redBurnSourceId);
+          this.applyDamage(ch.redBurnSourceId, src?.team ?? oppositeTeam(ch.team), ch, ch.redBurnDps, 'true', false, false, events);
         }
       }
       if (ch.healMsTicks > 0) ch.healMsTicks--;
@@ -1164,9 +1230,7 @@ export class RiftSimulation {
     if (item.consumableHeal) {
       if (ch.hp >= ch.maxHp) return;
       ch.gold -= item.cost;
-      const healAmt = Math.round(item.consumableHeal * (ch.igniteTicks > 0 ? 0.6 : 1));
-      ch.hp = Math.min(ch.maxHp, ch.hp + healAmt);
-      events.push({ type: 'heal', tick: this.tick, targetId: ch.id, amount: healAmt, x: ch.x, y: ch.y });
+      this.healChampion(ch, item.consumableHeal, events, true);
       return;
     }
 
@@ -1288,10 +1352,8 @@ export class RiftSimulation {
     } else if (spell === 'heal') {
       const baseHeal = 90 + ch.level * 18;
       const applyHeal = (u: ChampionEntity) => {
-        const amt = Math.round(baseHeal * (u.igniteTicks > 0 ? 0.6 : 1));
-        u.hp = Math.min(u.maxHp, u.hp + amt);
+        this.healChampion(u, baseHeal, events, true);
         u.healMsTicks = SUMMONER_SPELLS.heal.msTicks;
-        events.push({ type: 'heal', tick: this.tick, targetId: u.id, amount: amt, x: u.x, y: u.y });
         events.push({ type: 'vfx', tick: this.tick, kind: 'heal_burst', x: u.x, y: u.y, team: ch.team });
       };
       applyHeal(ch);
@@ -1306,8 +1368,7 @@ export class RiftSimulation {
       if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || !this.canTarget(ch.team, target)) return;
       if (dist(ch.x, ch.y, target.x, target.y) > spec.range) return;
       target.exhaustTicks = SUMMONER_SPELLS.exhaust.durationTicks;
-      target.cc.slowPct = Math.max(target.cc.slowPct, 0.35);
-      target.cc.slowTicks = Math.max(target.cc.slowTicks, SUMMONER_SPELLS.exhaust.durationTicks);
+      this.applyTimedCC(target, 'slow', SUMMONER_SPELLS.exhaust.durationTicks, { slowPct: 0.35 });
       ch.cd[cdKey] = spec.cooldownTicks;
       events.push({ type: 'vfx', tick: this.tick, kind: 'exhaust_cast', x: target.x, y: target.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'exhaust', x: target.x, y: target.y });
@@ -1340,8 +1401,7 @@ export class RiftSimulation {
       ch.cd[cdKey] = spec.cooldownTicks;
       const dmg = 450 + ch.level * 35;
       this.applyDamage(ch.id, ch.team, best, dmg, 'true', true, false, events);
-      const heal = 90 + Math.round(ch.maxHp * 0.08);
-      ch.hp = Math.min(ch.maxHp, ch.hp + heal);
+      this.healChampion(ch, 90 + Math.round(ch.maxHp * 0.08), events, true);
       events.push({ type: 'vfx', tick: this.tick, kind: 'smite_bolt', x: best.x, y: best.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'smite', x: best.x, y: best.y });
     }
@@ -1529,8 +1589,7 @@ export class RiftSimulation {
             if (!u.alive || (u.kind !== 'monster' && u.team === ch.team) || u.kind === 'structure') return;
             if (dist(ch.x, ch.y, u.x, u.y) <= 275 + u.radius) {
               this.applyDamage(ch.id, ch.team, u, dmg, 'magic', true, false, events);
-              u.cc.slowPct = Math.max(u.cc.slowPct, 0.35);
-              u.cc.slowTicks = Math.max(u.cc.slowTicks, 75);
+              this.applyTimedCC(u, 'slow', 75, { slowPct: 0.35 });
               if (u.kind === 'champion' || u.kind === 'minion') u.revealTicksLeft = 90;
             }
           };
@@ -2040,14 +2099,14 @@ export class RiftSimulation {
         continue;
       }
 
-      // Move speed
+      // Move speed with authentic LoL soft caps (415 / 490 upper, 220 lower floor)
       const msMult =
         (ch.garenQMsTicks > 0 ? 1.35 : 1) *
         (ch.ahriWMsTicks > 0 ? 1.35 : 1) *
         (ch.healMsTicks > 0 ? 1.3 : 1) *
         (ch.ghostTicks > 0 ? 1.32 : 1) *
         (ch.cc.slowTicks > 0 ? 1 - ch.cc.slowPct : 1);
-      const stepSpeed = (ch.stats.moveSpeed * msMult) / TICK_RATE;
+      const stepSpeed = computeEffectiveMoveSpeed(ch.stats.moveSpeed * msMult) / TICK_RATE;
 
       // Lux E slow field check
       for (const z of this.zones) {
@@ -2140,17 +2199,17 @@ export class RiftSimulation {
     ch.nextAttackReadyTick = (ch.pendingAttack?.startTick ?? this.tick) + period;
 
     let dmg = ch.stats.ad;
-    // Crit check
+    // Crit check (175% base, 210% with Infinity Edge)
     if (ch.stats.critChance > 0 && target.kind !== 'structure' && this.rng.nextFloat() < ch.stats.critChance) {
-      dmg *= 1.75;
+      dmg *= ch.stats.critDamage;
     }
 
-    // Garen Q empowered strike + Silence
+    // Garen Q empowered strike + Silence (subject to Tenacity)
     if (ch.champion === 'garen' && ch.garenQBuffTicks > 0) {
       ch.garenQBuffTicks = 0;
       const qRank = Math.max(1, ch.ranks.q);
       dmg += 25 + qRank * 22 + ch.stats.ad * 0.45;
-      if (target.kind === 'champion') target.cc.silenceTicks = 45;
+      if (target.kind === 'champion') this.applyTimedCC(target, 'silence', 45);
       events.push({ type: 'vfx', tick: this.tick, kind: 'garen_q_hit', x: target.x, y: target.y, dirX: ch.facingX, dirY: ch.facingY, team: ch.team, champion: ch.champion });
     }
 
@@ -2166,13 +2225,6 @@ export class RiftSimulation {
     } else {
       events.push({ type: 'vfx', tick: this.tick, kind: 'melee_slash', x: ch.x, y: ch.y, dirX: ch.facingX, dirY: ch.facingY, team: ch.team, champion: ch.champion });
       this.applyDamage(ch.id, ch.team, target, dmg, 'physical', false, false, events);
-      if (ch.stats.lifeSteal > 0) {
-        ch.hp = Math.min(ch.maxHp, ch.hp + Math.round(dmg * ch.stats.lifeSteal));
-      }
-      if (ch.redBuffTicks > 0 && target.kind !== 'structure' && target.alive) {
-        target.cc.slowPct = Math.max(target.cc.slowPct, 0.15);
-        target.cc.slowTicks = Math.max(target.cc.slowTicks, 60);
-      }
     }
   }
 
@@ -2286,6 +2338,14 @@ export class RiftSimulation {
   private updateTurrets(_events: SimEvent[]): void {
     for (const s of this.structures) {
       if (!s.alive || s.structureKind !== 'turret') continue;
+
+      // Track nearby attacking lane minions for Backdoor Protection (Reinforced Armor)
+      for (const m of this.minions) {
+        if (m.alive && m.team !== s.team && dist(s.x, s.y, m.x, m.y) <= s.range + m.radius) {
+          s.lastMinionNearbyTick = this.tick;
+          break;
+        }
+      }
 
       let target: AnyUnit | null = null;
       if (s.aggroChampId !== null) {
@@ -2503,8 +2563,7 @@ export class RiftSimulation {
         this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
         if (u.kind !== 'structure' && u.alive) {
           const rank = Math.max(1, owner?.ranks.e ?? 1);
-          u.cc.charmTicks = Math.round((1.1 + rank * 0.15) * TICK_RATE);
-          u.cc.charmSourceId = p.sourceId;
+          this.applyTimedCC(u, 'charm', Math.round((1.1 + rank * 0.15) * TICK_RATE), { sourceId: p.sourceId });
         }
       } else if (p.kind === 'ezreal_q') {
         p.alive = false;
@@ -2526,7 +2585,7 @@ export class RiftSimulation {
       } else if (p.kind === 'lux_q') {
         this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
         if (u.kind !== 'structure' && u.alive) {
-          u.cc.rootTicks = Math.max(u.cc.rootTicks, 52); // 1.75s root
+          this.applyTimedCC(u, 'root', 52); // 1.75s root (subject to Tenacity)
           if (owner) {
             u.markedByLuxPOwnerId = owner.id;
             u.markedByLuxPTicks = 6 * TICK_RATE;
@@ -2573,13 +2632,28 @@ export class RiftSimulation {
     // Garen W 30% damage reduction
     if (target.kind === 'champion' && target.garenWTicks > 0) dmg *= 0.7;
 
-    // Mitigation
+    // Backdoor Protection (Reinforced Armor): -80% damage (even True Damage) when no enemy minion within turret range (+3s grace)
+    if (
+      target.kind === 'structure' &&
+      target.structureKind === 'turret' &&
+      this.tick - target.lastMinionNearbyTick > BACKDOOR_GRACE_TICKS
+    ) {
+      dmg *= 0.2;
+    }
+
+    // 4-step Penetration & Reduction + Resistance Mitigation
     if (damageType !== 'true') {
       let resist = 0;
       if (target.kind === 'champion') {
-        resist = damageType === 'physical' ? target.stats.armor * (1 - target.armorShredPct) : target.stats.mr;
+        resist =
+          damageType === 'physical'
+            ? computeEffectiveResist(target.stats.armor, 0, target.armorShredPct, srcChamp?.stats.armorPenPct ?? 0, 0)
+            : computeEffectiveResist(target.stats.mr, 0, 0, srcChamp?.stats.magicPenPct ?? 0, srcChamp?.stats.magicPenFlat ?? 0);
       } else if (target.kind === 'minion' || target.kind === 'monster') {
-        resist = damageType === 'physical' ? target.armor : 0;
+        resist =
+          damageType === 'physical'
+            ? computeEffectiveResist(target.armor, 0, 0, srcChamp?.stats.armorPenPct ?? 0, 0)
+            : 0;
       }
       dmg = computeMitigatedDamage(dmg, resist);
     } else {
@@ -2596,12 +2670,36 @@ export class RiftSimulation {
 
     target.hp = Math.max(0, target.hp - remain);
 
-    // Reveal attacker in bush on combat
+    // Direct HP damage cancels Recall (fully shielded 0-HP hits preserve Recall)
+    if (target.kind === 'champion' && remain > 0 && target.recallEndTick !== null) {
+      target.recallEndTick = null;
+    }
+
+    // Reveal attacker in bush on combat + Lifesteal / Omnivamp / Red Buff / Black Cleaver
     if (srcChamp) {
       srcChamp.revealTicksLeft = Math.max(srcChamp.revealTicksLeft, 45);
-      // Lee Sin W omnivamp
+      // Lifesteal (both melee & ranged physical basic attacks)
+      if (!isAbility && damageType === 'physical' && srcChamp.stats.lifeSteal > 0 && target.kind !== 'structure') {
+        this.healChampion(srcChamp, Math.round(dmg * srcChamp.stats.lifeSteal));
+      }
+      // Lee Sin W omnivamp (respects Grievous Wounds)
       if (srcChamp.champion === 'lee_sin' && srcChamp.leeWOmniTicks > 0) {
-        srcChamp.hp = Math.min(srcChamp.maxHp, srcChamp.hp + Math.round(dmg * 0.15));
+        this.healChampion(srcChamp, Math.round(dmg * 0.15));
+      }
+      // Red Buff on-hit slow + True Damage burn (both melee & ranged)
+      if (!isAbility && srcChamp.redBuffTicks > 0 && target.kind !== 'structure' && target.alive) {
+        const slowPct = CHAMPION_SPECS[srcChamp.champion].ranged ? 0.1 : 0.2;
+        this.applyTimedCC(target, 'slow', 60, { slowPct });
+        if (target.kind === 'champion') {
+          target.redBurnTicks = 90;
+          target.redBurnSourceId = srcChamp.id;
+          target.redBurnDps = 8 + srcChamp.level * 2;
+        }
+      }
+      // Black Cleaver % Armor Shred (5% per physical hit, max 25%)
+      if (damageType === 'physical' && target.kind === 'champion' && target.alive && srcChamp.items.includes('black_cleaver')) {
+        target.armorShredPct = Math.min(0.25, target.armorShredPct + 0.05);
+        target.armorShredTicks = 180;
       }
     }
 
@@ -2609,15 +2707,26 @@ export class RiftSimulation {
       target.aggroTargetId = srcChamp.id;
     }
 
-    // Trigger Ezreal W Essence Flux detonation!
+    // Trigger Ezreal W Essence Flux detonation (with proper MR mitigation & shield absorption!)
     if (srcChamp && target.kind !== 'minion' && target.markedByEzrealWOwnerId === srcChamp.id && target.markedByEzrealWTicks > 0) {
       target.markedByEzrealWOwnerId = null;
       target.markedByEzrealWTicks = 0;
       const wRank = Math.max(1, srcChamp.ranks.w);
-      const wDmg = 70 + wRank * 55 + srcChamp.stats.ad * 0.6 + srcChamp.stats.ap * 0.8;
+      const rawW = 70 + wRank * 55 + srcChamp.stats.ad * 0.6 + srcChamp.stats.ap * 0.8;
       srcChamp.resource = Math.min(srcChamp.maxResource, srcChamp.resource + 60);
       if (target.alive) {
-        target.hp = Math.max(0, target.hp - Math.round(wDmg));
+        const effMr =
+          target.kind === 'champion'
+            ? computeEffectiveResist(target.stats.mr, 0, 0, srcChamp.stats.magicPenPct, srcChamp.stats.magicPenFlat)
+            : 0;
+        let popDmg = computeMitigatedDamage(rawW, effMr);
+        if (target.kind === 'champion' && target.shield > 0) {
+          const abs = Math.min(target.shield, popDmg);
+          target.shield -= abs;
+          popDmg -= abs;
+        }
+        target.hp = Math.max(0, target.hp - popDmg);
+        events.push({ type: 'damage', tick: this.tick, sourceId, targetId: target.id, amount: popDmg, damageType: 'magic', x: target.x, y: target.y });
       }
       events.push({ type: 'vfx', tick: this.tick, kind: 'ezreal_w_pop', x: target.x, y: target.y, team: srcChamp.team });
     }
@@ -2628,7 +2737,18 @@ export class RiftSimulation {
       target.markedByLuxPTicks = 0;
       const pDmg = 30 + srcChamp.level * 12 + srcChamp.stats.ap * 0.25;
       if (target.alive) {
-        target.hp = Math.max(0, target.hp - computeMitigatedDamage(pDmg, target.kind === 'champion' ? target.stats.mr : 0));
+        const effMr =
+          target.kind === 'champion'
+            ? computeEffectiveResist(target.stats.mr, 0, 0, srcChamp.stats.magicPenPct, srcChamp.stats.magicPenFlat)
+            : 0;
+        let popDmg = computeMitigatedDamage(pDmg, effMr);
+        if (target.kind === 'champion' && target.shield > 0) {
+          const abs = Math.min(target.shield, popDmg);
+          target.shield -= abs;
+          popDmg -= abs;
+        }
+        target.hp = Math.max(0, target.hp - popDmg);
+        events.push({ type: 'damage', tick: this.tick, sourceId, targetId: target.id, amount: popDmg, damageType: 'magic', x: target.x, y: target.y });
       }
       events.push({ type: 'vfx', tick: this.tick, kind: 'lux_p_pop', x: target.x, y: target.y, team: srcChamp.team });
     }
@@ -2687,8 +2807,22 @@ export class RiftSimulation {
       victim.order = 'idle';
       victim.waypoints = [];
       victim.recallEndTick = null;
+      // Transfer active Blue / Red Buffs to killer champion before clearing
+      if (killerChamp && killerChamp.alive) {
+        if (victim.blueBuffTicks > 0) killerChamp.blueBuffTicks = Math.max(killerChamp.blueBuffTicks, BUFF_DURATION_TICKS);
+        if (victim.redBuffTicks > 0) killerChamp.redBuffTicks = Math.max(killerChamp.redBuffTicks, BUFF_DURATION_TICKS);
+      }
+
       victim.blueBuffTicks = 0;
       victim.redBuffTicks = 0;
+      victim.redBurnTicks = 0;
+
+      // Dynamic kill gold based on death streak + Shutdown Bounty on 3+ kill streak
+      const baseGoldTable = [300, 274, 220, 176, 150];
+      const baseKillGold = baseGoldTable[Math.min(4, victim.deathStreak)]!;
+      const shutdownBonus = victim.killStreak >= 3 ? Math.min(700, 150 * (victim.killStreak - 2)) : 0;
+      victim.killStreak = 0;
+      victim.deathStreak++;
 
       if (killerTeam === 'blue') this.blueKills++;
       else this.redKills++;
@@ -2699,7 +2833,9 @@ export class RiftSimulation {
 
       if (killerChamp) {
         killerChamp.kills++;
-        killerChamp.gold += GOLD_REWARDS.championKill + (firstBlood ? 100 : 0);
+        killerChamp.killStreak++;
+        killerChamp.deathStreak = 0;
+        killerChamp.gold += baseKillGold + shutdownBonus + (firstBlood ? 100 : 0);
         this.grantXp(killerChamp, XP_REWARDS.championBase + victim.level * XP_REWARDS.championPerLevel, events);
         if (this.tick - killerChamp.lastKillTick < 300) killerChamp.multiKillCount++;
         else killerChamp.multiKillCount = 1;
@@ -2711,20 +2847,25 @@ export class RiftSimulation {
 
         // Ahri Passive burst heal & R +1 charge!
         if (killerChamp.champion === 'ahri') {
-          killerChamp.hp = Math.min(killerChamp.maxHp, killerChamp.hp + Math.round(80 + killerChamp.level * 12 + killerChamp.stats.ap * 0.35));
+          this.healChampion(killerChamp, Math.round(80 + killerChamp.level * 12 + killerChamp.stats.ap * 0.35), events, true);
           if (killerChamp.ahriRWindowTicks > 0) {
             killerChamp.ahriRCharges = Math.min(3, killerChamp.ahriRCharges + 1);
           }
         }
       }
 
-      // Assists
+      // Authentic 50% Assist Pool split evenly across eligible assisters
+      const assisters: ChampionEntity[] = [];
       for (const d of victim.lastDamagers) {
         if (d.champId === killerChamp?.id) continue;
         const asst = this.champions.find((c) => c.id === d.champId);
-        if (asst && asst.team === killerTeam) {
+        if (asst && asst.team === killerTeam) assisters.push(asst);
+      }
+      if (assisters.length > 0) {
+        const assistGoldEach = Math.round((baseKillGold * 0.5) / assisters.length);
+        for (const asst of assisters) {
           asst.assists++;
-          asst.gold += GOLD_REWARDS.championAssist;
+          asst.gold += assistGoldEach;
           this.grantXp(asst, 90, events);
         }
       }
@@ -2739,7 +2880,8 @@ export class RiftSimulation {
         victimChamp: victim.champion,
         victimTeam: victim.team,
         firstBlood,
-        multiKill
+        multiKill,
+        bountyGold: shutdownBonus
       });
     } else if (victim.kind === 'minion') {
       const gold = GOLD_REWARDS[victim.minionKind];
