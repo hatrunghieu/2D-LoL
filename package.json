@@ -1,0 +1,27 @@
+{
+  "name": "glasswake-moba",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "packages/client",
+    "packages/server"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@glasswake/shared && npm run build --workspace=@glasswake/client && npm run build --workspace=@glasswake/server",
+    "typecheck": "npm run typecheck --workspace=@glasswake/shared && npm run typecheck --workspace=@glasswake/client && npm run typecheck --workspace=@glasswake/server",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:client": "npm run dev --workspace=@glasswake/client",
+    "dev:server": "npm run dev --workspace=@glasswake/server",
+    "start": "npm run start --workspace=@glasswake/server"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}

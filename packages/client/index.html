@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Glasswake — First Playable Match</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="arena-canvas"></canvas>
+
+    <!-- Pre-match Setup / Lobby Overlay -->
+    <div id="menu-overlay" class="overlay">
+      <div class="menu-card">
+        <div class="brand-header">
+          <div class="brand-kicker">TIDAL CAUSEWAY DUEL</div>
+          <h1>GLASSWAKE</h1>
+          <p class="subtitle">Escort the wave, ride the shifting tide, shatter the tower, break the engine.</p>
+        </div>
+
+        <div id="setup-panel">
+          <div class="section-row">
+            <label class="field-label">Mode</label>
+            <div class="segmented" id="mode-select">
+              <button data-mode="solo" class="seg-btn active">Solo vs Bot</button>
+              <button data-mode="mp" class="seg-btn">Multiplayer Room</button>
+            </div>
+          </div>
+
+          <div class="section-row">
+            <label class="field-label">Choose Hero</label>
+            <div class="hero-cards" id="hero-select">
+              <button data-hero="brin" class="hero-card active">
+                <div class="hero-card-title">Brin <span class="role-tag">Melee</span></div>
+                <div class="hero-card-sub">Copper Shipwright · 1,130 HP · 340 MS</div>
+                <div class="hero-card-kit">
+                  <span><b>Q</b> Rivet Line (300×100 stun-free slow)</span>
+                  <span><b>W</b> Dry Dock (100 shield ring)</span>
+                </div>
+              </button>
+              <button data-hero="sela" class="hero-card">
+                <div class="hero-card-title">Sela <span class="role-tag ranged">Ranged</span></div>
+                <div class="hero-card-sub">Tide Surveyor · 920 HP · 320 MS</div>
+                <div class="hero-card-kit">
+                  <span><b>Q</b> Sounding (probe; reef refunds 3s)</span>
+                  <span><b>W</b> Tack (slide; active tide refunds 3s)</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-row two-col">
+            <div>
+              <label class="field-label">Starting Side</label>
+              <div class="segmented" id="side-select">
+                <button data-side="west" class="seg-btn active">West</button>
+                <button data-side="east" class="seg-btn">East</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Casting Mode</label>
+              <div class="segmented" id="cast-select">
+                <button data-cast="quick" class="seg-btn active">Quick</button>
+                <button data-cast="indicator" class="seg-btn">Indicator</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-row two-col">
+            <div>
+              <label class="field-label" for="seed-input">Match Seed</label>
+              <input id="seed-input" class="text-input" type="number" value="1042" />
+            </div>
+            <div id="mp-name-wrap" class="hidden">
+              <label class="field-label" for="player-name-input">Name</label>
+              <input id="player-name-input" class="text-input" type="text" maxlength="16" value="Captain" />
+            </div>
+          </div>
+
+          <div id="solo-actions" class="actions">
+            <button id="play-solo-btn" class="primary-btn">Play Duel vs Bot</button>
+          </div>
+
+          <div id="mp-actions" class="mp-actions hidden">
+            <button id="create-room-btn" class="primary-btn">Create Room</button>
+            <div class="join-row">
+              <input id="room-code-input" class="text-input code-input" type="text" maxlength="6" placeholder="CODE" />
+              <button id="join-room-btn" class="secondary-btn">Join Room</button>
+            </div>
+          </div>
+          <div id="menu-error" class="error-text hidden"></div>
+        </div>
+
+        <!-- Multiplayer Room Lobby -->
+        <div id="lobby-panel" class="hidden">
+          <div class="lobby-header">
+            <span>Room Code: <strong id="lobby-code">------</strong></span>
+            <button id="copy-code-btn" class="mini-btn">Copy Code</button>
+          </div>
+          <div id="lobby-slots" class="lobby-slots"></div>
+          <div class="actions">
+            <button id="start-mp-btn" class="primary-btn">Start Match</button>
+            <button id="leave-room-btn" class="secondary-btn">Leave</button>
+          </div>
+          <div id="lobby-error" class="error-text hidden"></div>
+        </div>
+
+        <div class="controls-hint">
+          <span><b>RMB</b> Move / Attack</span>
+          <span><b>A + LMB</b> Attack-Move</span>
+          <span><b>Q / W</b> Abilities</span>
+          <span><b>S</b> Stop</span>
+          <span><b>Space</b> Center Camera</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Game HUD -->
+    <div id="hud" class="hidden">
+      <div id="hud-top" class="hud-top">
+        <div class="hud-score">
+          <span class="team-pill west" id="hud-west-kills">0</span>
+          <span class="match-clock" id="hud-clock">0:00</span>
+          <span class="team-pill east" id="hud-east-kills">0</span>
+        </div>
+        <div class="hud-mid-info">
+          <span id="hud-tide-pill" class="tide-pill">Tide: NORTH</span>
+          <span id="hud-lh" class="stat-pill">LH: 0</span>
+        </div>
+        <div class="hud-right-tools">
+          <span id="hud-perf" class="perf-pill">60 FPS</span>
+          <button id="hud-cast-toggle" class="tool-btn" title="Toggle Quick Cast / Indicator">Quick</button>
+          <button id="hud-mute-btn" class="tool-btn" title="Mute / Unmute SFX">SFX On</button>
+        </div>
+      </div>
+
+      <div id="pause-banner" class="banner-pill hidden">PAUSED — Tab Hidden</div>
+      <div id="opponent-banner" class="banner-pill warn hidden"></div>
+      <div id="respawn-banner" class="respawn-banner hidden">RESPAWNING IN <span id="respawn-sec">8</span>s</div>
+
+      <div id="hud-bottom" class="hud-bottom">
+        <div class="hero-panel">
+          <div class="hero-badge" id="hud-hero-badge">
+            <div class="hero-name" id="hud-hero-name">Brin</div>
+            <div class="hero-team" id="hud-hero-team">West</div>
+          </div>
+
+          <div class="hero-center">
+            <div class="abilities-row">
+              <div class="ability-slot" id="slot-q">
+                <span class="hotkey">Q</span>
+                <span class="ab-name" id="ab-q-name">Rivet</span>
+                <div class="cd-overlay hidden" id="cd-q"></div>
+              </div>
+              <div class="ability-slot" id="slot-w">
+                <span class="hotkey">W</span>
+                <span class="ab-name" id="ab-w-name">Dock</span>
+                <div class="cd-overlay hidden" id="cd-w"></div>
+              </div>
+            </div>
+
+            <div class="hp-bar-wrap">
+              <div class="hp-bar-bg">
+                <div class="hp-fill" id="hud-hp-fill"></div>
+                <div class="shield-fill" id="hud-shield-fill"></div>
+                <div class="hp-text" id="hud-hp-text">1130 / 1130</div>
+              </div>
+            </div>
+
+            <div class="scrap-bar-wrap">
+              <div class="scrap-bar-bg">
+                <div class="scrap-fill" id="hud-scrap-fill"></div>
+                <div class="scrap-text" id="hud-scrap-text">Scrap 0/5 · +0 DMG</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-stats">
+            <div><span class="st-lbl">ATK</span> <strong id="hud-stat-atk">68</strong></div>
+            <div><span class="st-lbl">ARM</span> <strong id="hud-stat-arm">30</strong></div>
+            <div><span class="st-lbl">SPD</span> <strong id="hud-stat-spd">340</strong></div>
+            <div><span class="st-lbl">K/D</span> <strong id="hud-stat-kd">0/0</strong></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- End of Match Result Overlay -->
+    <div id="result-overlay" class="overlay hidden">
+      <div class="result-card">
+        <div id="result-title" class="result-title">VICTORY</div>
+        <div id="result-sub" class="result-sub">Opposing engine destroyed</div>
+        <div class="result-stats">
+          <div><span class="st-lbl">Time</span><strong id="res-time">0:00</strong></div>
+          <div><span class="st-lbl">Kills / Deaths</span><strong id="res-kd">0 / 0</strong></div>
+          <div><span class="st-lbl">Last Hits</span><strong id="res-lh">0</strong></div>
+          <div><span class="st-lbl">Scrap / Upgrades</span><strong id="res-scrap">0 / 0</strong></div>
+        </div>
+        <div class="actions wrap">
+          <button id="rematch-btn" class="primary-btn">Rematch</button>
+          <button id="swap-btn" class="secondary-btn">Swap Heroes</button>
+          <button id="download-replay-btn" class="secondary-btn">Download Replay</button>
+          <button id="back-menu-btn" class="ghost-btn">Menu</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
