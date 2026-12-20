@@ -586,22 +586,126 @@ export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Ve
   return smooth;
 }
 
+/** Check whether a circular body at (x, y) with given radius overlaps any solid wall cell. */
+export function hasBodyClearance(x: number, y: number, radius: number): boolean {
+  if (x < radius || x > WORLD_SIZE - radius || y < radius || y > WORLD_SIZE - radius) return false;
+  const cx0 = Math.floor((x - radius) / GRID_CELL);
+  const cx1 = Math.floor((x + radius) / GRID_CELL);
+  const cy0 = Math.floor((y - radius) / GRID_CELL);
+  const cy1 = Math.floor((y + radius) / GRID_CELL);
+  const r2 = radius * radius;
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      if (!isCellBlocked(cx, cy)) continue;
+      const px = clamp(x, cx * GRID_CELL, (cx + 1) * GRID_CELL);
+      const py = clamp(y, cy * GRID_CELL, (cy + 1) * GRID_CELL);
+      const dx = x - px;
+      const dy = y - py;
+      if (dx * dx + dy * dy < r2) return false;
+    }
+  }
+  return true;
+}
+
+/** Backtrack from (tx, ty) toward (sx, sy) to find the farthest clear point along the ray. */
+function lastClearPointOnRay(sx: number, sy: number, tx: number, ty: number, radius: number): Vec2 {
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-3) return resolveTerrainWallSlide(sx, sy, radius);
+  const steps = Math.max(1, Math.ceil(len / 8));
+  for (let i = steps - 1; i >= 0; i--) {
+    const t = i / steps;
+    const px = sx + dx * t;
+    const py = sy + dy * t;
+    if (hasBodyClearance(px, py, radius)) {
+      return { x: clamp(px, radius, WORLD_SIZE - radius), y: clamp(py, radius, WORLD_SIZE - radius) };
+    }
+  }
+  return resolveTerrainWallSlide(sx, sy, radius);
+}
+
 /**
- * Wall-hop helper for Flash, Ezreal E, Ahri R, Lee Sin Q2/W.
- * Jumps cleanly over any real Summoner's Rift jungle/pit/base wall onto walkable ground!
+ * Wall-hop helper for Flash, Ezreal E, Ahri R, Lee Sin W (and wards).
+ * Follows League of Legends' >50% wall rule:
+ * - Lands cleanly at (tx, ty) if clear.
+ * - Otherwise snaps to the nearest valid ground within maxWallExtend of (tx, ty),
+ *   preventing backwards snap or teleporting across overly thick walls.
  */
-export function resolveWallBlink(sx: number, sy: number, tx: number, ty: number, radius: number): Vec2 {
+export function resolveWallBlink(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  radius: number,
+  maxWallExtend = 280
+): Vec2 {
   const clampedX = clamp(tx, radius, WORLD_SIZE - radius);
   const clampedY = clamp(ty, radius, WORLD_SIZE - radius);
-  if (isWalkableWorld(clampedX, clampedY)) {
-    return resolveTerrainWallSlide(clampedX, clampedY, radius);
+  if (hasBodyClearance(clampedX, clampedY, radius)) {
+    return { x: clampedX, y: clampedY };
   }
-  const c = findNearestWalkableCell(Math.floor(clampedX / GRID_CELL), Math.floor(clampedY / GRID_CELL), 12);
-  const snapped = { x: c.cx * GRID_CELL + GRID_CELL / 2, y: c.cy * GRID_CELL + GRID_CELL / 2 };
-  if (distSq(snapped.x, snapped.y, sx, sy) < 16 * 16) {
-    return resolveTerrainWallSlide(sx, sy, radius);
+
+  let candidate: Vec2 | null = null;
+  if (radius >= 22) {
+    const hc = nearestHeroCell(clampedX, clampedY);
+    if (fitsHero(hc.cx, hc.cy)) {
+      candidate = resolveTerrainWallSlide(hc.cx * GRID_CELL + GRID_CELL / 2, hc.cy * GRID_CELL + GRID_CELL / 2, radius);
+    }
+  } else {
+    const wc = findNearestWalkableCell(
+      Math.floor(clampedX / GRID_CELL),
+      Math.floor(clampedY / GRID_CELL),
+      Math.ceil(maxWallExtend / GRID_CELL)
+    );
+    candidate = resolveTerrainWallSlide(wc.cx * GRID_CELL + GRID_CELL / 2, wc.cy * GRID_CELL + GRID_CELL / 2, radius);
   }
-  return resolveTerrainWallSlide(snapped.x, snapped.y, radius);
+
+  if (candidate && hasBodyClearance(candidate.x, candidate.y, radius)) {
+    const extendDist = Math.hypot(candidate.x - clampedX, candidate.y - clampedY);
+    if (extendDist <= maxWallExtend) {
+      const aimX = clampedX - sx;
+      const aimY = clampedY - sy;
+      const moveX = candidate.x - sx;
+      const moveY = candidate.y - sy;
+      const forwardDot = moveX * aimX + moveY * aimY;
+      // Avoid blinking backwards behind the starting position if the snap overshot behind us
+      if (forwardDot >= 0 || extendDist < Math.hypot(clampedX - sx, clampedY - sy) * 0.5) {
+        return candidate;
+      }
+    }
+  }
+
+  return lastClearPointOnRay(sx, sy, clampedX, clampedY, radius);
+}
+
+/**
+ * Wall-dash helper for straight-line wall-crossing dashes & knockbacks (e.g. Lee Sin R).
+ * Crosses thin walls cleanly when the landing spot is valid within maxWallExtend;
+ * otherwise stops neatly against the near edge of the wall.
+ */
+export function resolveWallDash(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  radius: number,
+  maxWallExtend = 240
+): { dest: Vec2; crossedWall: boolean } {
+  const clampedX = clamp(tx, radius, WORLD_SIZE - radius);
+  const clampedY = clamp(ty, radius, WORLD_SIZE - radius);
+  const wallBetween = segmentHitsTerrainWall(sx, sy, clampedX, clampedY, 2);
+  if (!wallBetween && hasBodyClearance(clampedX, clampedY, radius)) {
+    return { dest: { x: clampedX, y: clampedY }, crossedWall: false };
+  }
+  const dest = resolveWallBlink(sx, sy, clampedX, clampedY, radius, maxWallExtend);
+  const crossedWall = wallBetween && segmentHitsTerrainWall(sx, sy, dest.x, dest.y, 2);
+  return { dest, crossedWall };
+}
+
+/** Scarra-style wall-ward helper: slides a ward out of a wall to the nearest walkable edge. */
+export function resolveWallWard(sx: number, sy: number, tx: number, ty: number): Vec2 {
+  return resolveWallBlink(sx, sy, tx, ty, 14, 300);
 }
 
 export function getBushIdAt(x: number, y: number): number | null {

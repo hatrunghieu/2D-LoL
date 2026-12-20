@@ -86,6 +86,8 @@ export interface ActiveDash {
   damageOnArrive?: { targetId: number; raw: number; type: 'physical' | 'magic' };
   knockbackTargetId?: number;
   passThroughDamage?: boolean;
+  passesWalls?: boolean;
+  followTargetId?: number;
   hitIds?: number[];
 }
 
@@ -345,6 +347,7 @@ export interface ProjectileEntity {
   returning: boolean;
   hitIds: number[];
   isAbility: boolean;
+  passesWalls?: boolean;
   alive: boolean;
 }
 

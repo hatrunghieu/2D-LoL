@@ -5,6 +5,7 @@ import {
   DRAGON_PIT,
   GRID_DIM,
   getTerrainAtWorld,
+  resolveWallBlink,
   RIFT_BUSHES,
   TERRAIN_BLUE_BASE,
   TERRAIN_BLUE_FOUNTAIN,
@@ -317,15 +318,39 @@ export class RiftRenderer {
         ctx.beginPath(); ctx.arc(m.x, m.y, 10 + t * 26, 0, Math.PI * 2); ctx.stroke();
       }
 
-      // 10. Indicator preview
+      // 10. Indicator preview (+ wall-blink landing spot preview)
       if (input.indicatorAbility && me && me.alive) {
-        const range = CHAMPION_SPECS[me.champion].abilities[input.indicatorAbility].range;
+        const ab = input.indicatorAbility;
+        const range = CHAMPION_SPECS[me.champion].abilities[ab].range;
         if (range > 0) {
           ctx.save();
           ctx.strokeStyle = 'rgba(130, 225, 255, 0.75)';
           ctx.lineWidth = 2.5;
           ctx.setLineDash([12, 8]);
           ctx.beginPath(); ctx.arc(me.x, me.y, Math.min(range, 1600), 0, Math.PI * 2); ctx.stroke();
+
+          const isBlink =
+            (me.champion === 'ezreal' && ab === 'e') ||
+            (me.champion === 'ahri' && ab === 'r') ||
+            (me.champion === 'lee_sin' && ab === 'w');
+          if (isBlink) {
+            const dx = input.mouseWorldX - me.x;
+            const dy = input.mouseWorldY - me.y;
+            const d = Math.hypot(dx, dy) || 1;
+            const useD = Math.min(d, range);
+            const aimX = me.x + (dx / d) * useD;
+            const aimY = me.y + (dy / d) * useD;
+            const land = resolveWallBlink(me.x, me.y, aimX, aimY, me.radius);
+            ctx.strokeStyle = 'rgba(255, 228, 120, 0.85)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([6, 6]);
+            ctx.beginPath(); ctx.moveTo(me.x, me.y); ctx.lineTo(land.x, land.y); ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = 'rgba(255, 232, 120, 0.25)';
+            ctx.strokeStyle = '#ffe878';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.arc(land.x, land.y, me.radius * 0.85, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
           ctx.restore();
         }
       }

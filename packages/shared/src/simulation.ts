@@ -77,6 +77,8 @@ import {
   LANE_WAYPOINTS,
   resolveTerrainWallSlide,
   resolveWallBlink,
+  resolveWallDash,
+  resolveWallWard,
   RIFT_STRUCTURES,
   segmentHitsTerrainWall
 } from './riftMap.js';
@@ -1137,7 +1139,7 @@ export class RiftSimulation {
       const distUse = Math.min(d, WARD_PLACE_RANGE);
       const wx = d > 1 ? ch.x + (dx / d) * distUse : ch.x;
       const wy = d > 1 ? ch.y + (dy / d) * distUse : ch.y;
-      const safe = resolveTerrainWallSlide(wx, wy, 14);
+      const safe = resolveWallWard(ch.x, ch.y, wx, wy);
       ch.cd.ward = WARD_COOLDOWN_TICKS;
       this.wards.push({
         id: this.allocId(),
@@ -1446,6 +1448,8 @@ export class RiftSimulation {
           dirY: dy / d,
           speedPerTick: 1650 / TICK_RATE,
           ticksLeft: Math.max(1, Math.ceil(d / (1650 / TICK_RATE))),
+          passesWalls: true,
+          followTargetId: t.id,
           damageOnArrive: {
             targetId: t.id,
             raw: 50 + rank * 28 + ch.stats.ad * 0.9 + (t.maxHp - t.hp) * 0.08,
@@ -1604,21 +1608,24 @@ export class RiftSimulation {
           }
           const kx = target.x - ch.x;
           const ky = target.y - ch.y;
-          const kd = Math.hypot(kx, ky) || 1;
-          const ux = kx / kd;
-          const uy = ky / kd;
+          const kd = Math.hypot(kx, ky);
+          const ux = kd > 1e-2 ? kx / kd : ch.facingX;
+          const uy = kd > 1e-2 ? ky / kd : ch.facingY;
           const raw = 175 * rank + ch.stats.ad * 1.4;
+          const kick = resolveWallDash(target.x, target.y, target.x + ux * 650, target.y + uy * 650, target.radius);
+          const kickDist = Math.hypot(kick.dest.x - target.x, kick.dest.y - target.y);
           events.push({ type: 'vfx', tick: this.tick, kind: 'lee_r_kick', x: target.x, y: target.y, dirX: ux, dirY: uy, team: ch.team });
           this.applyDamage(ch.id, ch.team, target, raw, 'physical', true, false, events);
           target.cc.airborneTicks = 26;
           target.activeDash = {
-            targetX: target.x + ux * 650,
-            targetY: target.y + uy * 650,
-            dirX: ux,
-            dirY: uy,
+            targetX: kick.dest.x,
+            targetY: kick.dest.y,
+            dirX: kickDist > 1 ? (kick.dest.x - target.x) / kickDist : ux,
+            dirY: kickDist > 1 ? (kick.dest.y - target.y) / kickDist : uy,
             speedPerTick: 1200 / TICK_RATE,
-            ticksLeft: Math.ceil(650 / (1200 / TICK_RATE)),
+            ticksLeft: Math.max(1, Math.ceil(kickDist / (1200 / TICK_RATE))),
             passThroughDamage: true,
+            passesWalls: kick.crossedWall,
             hitIds: [target.id]
           };
         }
@@ -2025,14 +2032,56 @@ export class RiftSimulation {
       if (!ch.alive) continue;
       const spec = CHAMPION_SPECS[ch.champion];
 
-      // Active dash (Lee Sin Q2 / R knockback)
+      // Active dash (Lee Sin Q2 wall-crossing follow dash / R knockback)
       if (ch.activeDash) {
         const dash = ch.activeDash;
-        const nx = ch.x + dash.dirX * dash.speedPerTick;
-        const ny = ch.y + dash.dirY * dash.speedPerTick;
-        const res = resolveTerrainWallSlide(nx, ny, ch.radius);
-        ch.x = quantize(res.x);
-        ch.y = quantize(res.y);
+        let arrived = false;
+
+        if (dash.followTargetId !== undefined) {
+          const ft = this.findUnit(dash.followTargetId);
+          if (ft && ft.alive) {
+            dash.targetX = ft.x;
+            dash.targetY = ft.y;
+            const dx = ft.x - ch.x;
+            const dy = ft.y - ch.y;
+            const d = Math.hypot(dx, dy) || 1;
+            dash.dirX = dx / d;
+            dash.dirY = dy / d;
+            if (d <= dash.speedPerTick + ch.radius + ft.radius) {
+              arrived = true;
+            }
+          }
+        }
+
+        if (dash.passesWalls) {
+          const isFinal = arrived || dash.ticksLeft <= 1;
+          let nx = arrived ? dash.targetX : ch.x + dash.dirX * dash.speedPerTick;
+          let ny = arrived ? dash.targetY : ch.y + dash.dirY * dash.speedPerTick;
+          // Stand slightly in front of follow-target so immediate follow-up casts (e.g. Lee Sin R) keep direction
+          if (arrived && dash.followTargetId !== undefined) {
+            const ft = this.findUnit(dash.followTargetId);
+            if (ft) {
+              const offset = Math.max(24, (ch.radius + ft.radius) * 0.8);
+              nx = ft.x - dash.dirX * offset;
+              ny = ft.y - dash.dirY * offset;
+            }
+          }
+          if (isFinal) {
+            // Land cleanly on valid walkable ground (never inside a wall!)
+            const safe = resolveWallBlink(ch.x, ch.y, nx, ny, ch.radius);
+            ch.x = quantize(safe.x);
+            ch.y = quantize(safe.y);
+          } else {
+            ch.x = quantize(clamp(nx, ch.radius, WORLD_SIZE - ch.radius));
+            ch.y = quantize(clamp(ny, ch.radius, WORLD_SIZE - ch.radius));
+          }
+        } else {
+          const nx = ch.x + dash.dirX * dash.speedPerTick;
+          const ny = ch.y + dash.dirY * dash.speedPerTick;
+          const res = resolveTerrainWallSlide(nx, ny, ch.radius);
+          ch.x = quantize(res.x);
+          ch.y = quantize(res.y);
+        }
 
         if (dash.passThroughDamage) {
           for (const other of this.champions) {
@@ -2047,7 +2096,7 @@ export class RiftSimulation {
         }
 
         dash.ticksLeft--;
-        if (dash.ticksLeft <= 0) {
+        if (arrived || dash.ticksLeft <= 0) {
           if (dash.damageOnArrive) {
             const t = this.findUnit(dash.damageOnArrive.targetId);
             if (t && t.alive) {
@@ -2488,12 +2537,16 @@ export class RiftSimulation {
         continue;
       }
 
-      // Linear skillshots
+      // Linear skillshots pass through walls by default (authentic LoL behavior)
       const nx = p.x + p.dirX * p.speedPerTick;
       const ny = p.y + p.dirY * p.speedPerTick;
 
-      // Ezreal R / Ahri Q / Lux W ignore walls; others stop on walls
-      if (p.kind !== 'ezreal_r' && p.kind !== 'ahri_q' && p.kind !== 'lux_w') {
+      if (nx < -100 || nx > WORLD_SIZE + 100 || ny < -100 || ny > WORLD_SIZE + 100) {
+        p.alive = false;
+        continue;
+      }
+
+      if (p.passesWalls === false) {
         if (segmentHitsTerrainWall(p.x, p.y, nx, ny, p.radius * 0.4)) {
           p.alive = false;
           continue;
