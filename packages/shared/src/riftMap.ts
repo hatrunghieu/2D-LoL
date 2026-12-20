@@ -1,6 +1,7 @@
 import {
   GRID_CELL,
   GRID_DIM,
+  HERO_RADIUS,
   WORLD_SIZE,
   type Lane,
   type Rect,
@@ -393,18 +394,69 @@ export function hasGridLOS(ax: number, ay: number, bx: number, by: number): bool
   }
 }
 
+// A champion is wider than one grid cell. At cell centers the nearest
+// diagonal wall corner is only 28.3 units away, so include diagonals too.
+const heroClearance = Uint8Array.from(TERRAIN_GRID, (_, i) => {
+  const x = i % GRID_DIM, y = Math.floor(i / GRID_DIM);
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (isCellBlocked(x + dx, y + dy)) return 0;
+    }
+  }
+  return 1;
+});
+
+function fitsHero(cx: number, cy: number): boolean {
+  return cx >= 0 && cy >= 0 && cx < GRID_DIM && cy < GRID_DIM && heroClearance[cy * GRID_DIM + cx] === 1;
+}
+
+function nearestHeroCell(x: number, y: number): { cx: number; cy: number } {
+  const cx = Math.floor(x / GRID_CELL), cy = Math.floor(y / GRID_CELL);
+  if (fitsHero(cx, cy)) return { cx, cy };
+  let best = Infinity, result = { cx, cy };
+  for (let r = 1; r < GRID_DIM && (r - 1) ** 2 * GRID_CELL ** 2 <= best; r++) {
+    for (let j = cy - r; j <= cy + r; j++) {
+      for (let i = cx - r; i <= cx + r; i++) {
+        if ((Math.abs(i - cx) !== r && Math.abs(j - cy) !== r) || !fitsHero(i, j)) continue;
+        const d = distSq(x, y, (i + 0.5) * GRID_CELL, (j + 0.5) * GRID_CELL);
+        if (d < best) { best = d; result = { cx: i, cy: j }; }
+      }
+    }
+  }
+  return result;
+}
+
+// Test the swept body when removing bends. A half-cell stride leaves
+// enough clearance in open cells, with a tighter check beside a wall.
+function clearWalk(ax: number, ay: number, bx: number, by: number): boolean {
+  const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (GRID_CELL / 2)));
+  for (let i = 0; i <= n; i++) {
+    const x = ax + (bx - ax) * (i / n), y = ay + (by - ay) * (i / n);
+    const cx = Math.floor(x / GRID_CELL), cy = Math.floor(y / GRID_CELL);
+    if (fitsHero(cx, cy)) continue;
+    const radius = HERO_RADIUS + (i === 0 || i === n ? 0 : 2);
+    for (let j = cy-1; j <= cy+1; j++) {
+      for (let k = cx-1; k <= cx+1; k++) {
+        if (!isCellBlocked(k, j)) continue;
+        const px = clamp(x, k * GRID_CELL, (k+1)*GRID_CELL);
+        const py = clamp(y, j * GRID_CELL, (j+1)*GRID_CELL);
+        if (distSq(x, y, px, py) < radius * radius) return false;
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * Fast A* pathfinder on the exact 200x200 Summoner's Rift terrain grid
  * with string-pulling LOS smoothing.
  */
 export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Vec2[] {
-  const safeGoal = snapToWalkable(clamp(gx, 40, WORLD_SIZE - 40), clamp(gy, 40, WORLD_SIZE - 40));
-  if (hasGridLOS(sx, sy, safeGoal.x, safeGoal.y)) {
-    return [safeGoal];
-  }
+  const safeGoal = { x: clamp(gx, HERO_RADIUS, WORLD_SIZE-HERO_RADIUS), y: clamp(gy, HERO_RADIUS, WORLD_SIZE-HERO_RADIUS) };
+  if (clearWalk(sx, sy, safeGoal.x, safeGoal.y)) return [safeGoal];
 
-  const sc = findNearestWalkableCell(Math.floor(sx / GRID_CELL), Math.floor(sy / GRID_CELL));
-  const gc = findNearestWalkableCell(Math.floor(safeGoal.x / GRID_CELL), Math.floor(safeGoal.y / GRID_CELL));
+  const sc = nearestHeroCell(sx, sy);
+  const gc = nearestHeroCell(safeGoal.x, safeGoal.y);
 
   const total = GRID_DIM * GRID_DIM;
   const gScore = new Float32Array(total).fill(1e9);
@@ -468,7 +520,7 @@ export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Ve
 
   let expanded = 0;
   let found = false;
-  while (heapI.length > 0 && expanded < 6000) {
+  while (heapI.length > 0 && expanded < total) {
     const cur = pop();
     if (closed[cur]) continue;
     closed[cur] = 1;
@@ -484,17 +536,12 @@ export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Ve
     for (const [dx, dy, cost] of dirs) {
       const nx = cx + dx;
       const ny = cy + dy;
-      if (isCellBlocked(nx, ny)) continue;
-      if (dx !== 0 && dy !== 0 && (isCellBlocked(cx + dx, cy) || isCellBlocked(cx, cy + dy))) continue;
+      if (!fitsHero(nx, ny)) continue;
+      if (dx !== 0 && dy !== 0 && (!fitsHero(cx + dx, cy) || !fitsHero(cx, cy + dy))) continue;
       const ni = ny * GRID_DIM + nx;
       if (closed[ni]) continue;
 
-      // Soft penalty for hugging walls so champions walk smoothly down corridor centers
-      const wallAdj =
-        isCellBlocked(nx + 1, ny) || isCellBlocked(nx - 1, ny) || isCellBlocked(nx, ny + 1) || isCellBlocked(nx, ny - 1)
-          ? 0.28
-          : 0;
-      const ng = cg + cost + wallAdj;
+      const ng = cg + cost;
       if (ng < gScore[ni]!) {
         gScore[ni] = ng;
         cameFrom[ni] = cur;
@@ -503,11 +550,11 @@ export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Ve
     }
   }
 
-  if (!found) return [safeGoal];
+  if (!found) return [];
 
   const raw: Vec2[] = [];
   let cur = goalIdx;
-  while (cur !== -1 && cur !== startIdx) {
+  while (cur !== -1) {
     raw.push({
       x: (cur % GRID_DIM) * GRID_CELL + GRID_CELL / 2,
       y: Math.floor(cur / GRID_DIM) * GRID_CELL + GRID_CELL / 2
@@ -515,9 +562,8 @@ export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Ve
     cur = cameFrom[cur]!;
   }
   raw.reverse();
-  if (raw.length > 0) raw[raw.length - 1] = safeGoal;
-
-  if (raw.length <= 2) return raw;
+  const end = raw[raw.length - 1]!;
+  if (clearWalk(end.x, end.y, safeGoal.x, safeGoal.y)) raw.push(safeGoal);
   const smooth: Vec2[] = [];
   let ax = sx;
   let ay = sy;
@@ -526,7 +572,7 @@ export function findRiftPath(sx: number, sy: number, gx: number, gy: number): Ve
     let farthest = i;
     for (let j = raw.length - 1; j > i; j--) {
       const pt = raw[j]!;
-      if (hasGridLOS(ax, ay, pt.x, pt.y)) {
+      if (clearWalk(ax, ay, pt.x, pt.y)) {
         farthest = j;
         break;
       }

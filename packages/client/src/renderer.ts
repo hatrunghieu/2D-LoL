@@ -4,6 +4,7 @@ import {
   dist,
   DRAGON_PIT,
   GRID_DIM,
+  getTerrainAtWorld,
   RIFT_BUSHES,
   TERRAIN_BLUE_BASE,
   TERRAIN_BLUE_FOUNTAIN,
@@ -49,6 +50,7 @@ export class RiftRenderer {
   private fowCanvas: HTMLCanvasElement;
   private fowCtx: CanvasRenderingContext2D;
   private minimapBase: HTMLCanvasElement;
+  private minimapArt = new Image();
   private lastRenderMs = performance.now();
   public floatTexts: FloatText[] = [];
 
@@ -60,6 +62,7 @@ export class RiftRenderer {
     this.fowCanvas.height = GRID_DIM;
     this.fowCtx = this.fowCanvas.getContext('2d')!;
     this.minimapBase = this.bakeMinimapBase();
+    this.minimapArt.src = '/rift-minimap.webp';
   }
 
   public clearVfx(): void {
@@ -104,12 +107,6 @@ export class RiftRenderer {
       ctx.fillRect(b.rect.x1 * s, b.rect.y1 * s, (b.rect.x2 - b.rect.x1) * s, (b.rect.y2 - b.rect.y1) * s);
     }
 
-    // Dragon & Baron pit markers
-    ctx.fillStyle = '#f0a63a';
-    ctx.beginPath(); ctx.arc(DRAGON_PIT.x * s, DRAGON_PIT.y * s, 4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#b468ff';
-    ctx.beginPath(); ctx.arc(BARON_PIT.x * s, BARON_PIT.y * s, 4, 0, Math.PI * 2); ctx.fill();
-
     return c;
   }
 
@@ -153,18 +150,24 @@ export class RiftRenderer {
     const tx1 = Math.min(Math.floor(WORLD_SIZE / ts), Math.floor((camera.worldLeft + camera.viewWidth) / ts));
     const ty0 = Math.max(0, Math.floor(camera.worldTop / ts));
     const ty1 = Math.min(Math.floor(WORLD_SIZE / ts), Math.floor((camera.worldTop + camera.viewHeight) / ts));
+    // Round shared boundaries once in device pixels to avoid translucent tile seams.
+    ctx.save();
+    ctx.resetTransform();
+    const dx = (t: number) => Math.round((vp.x + (t * ts - camera.worldLeft) * scale) * camera.dpr);
+    const dy = (t: number) => Math.round((vp.y + (t * ts - camera.worldTop) * scale) * camera.dpr);
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let tx = tx0; tx <= tx1; tx++) {
-        ctx.drawImage(this.tileCache.getTile(tx, ty), tx * ts, ty * ts);
+        ctx.drawImage(this.tileCache.getTile(tx, ty), dx(tx), dy(ty), dx(tx+1) - dx(tx), dy(ty+1) - dy(ty));
       }
     }
+    ctx.restore();
 
     // 2. Animated river caustics & objective pit auras
     this.drawRiverCaustics(ctx, camera, now);
     this.drawPitAuras(ctx, now);
 
     if (snap) {
-      const me = snap.champions.find((c) => c.team === myTeam && !c.isBot) ?? snap.champions.find((c) => c.team === myTeam);
+      const me = snap.champions.find((c) => c.slot === mySlot);
 
       // 3. Organic swaying multi-cluster tall grass bushes
       this.drawBushes(ctx, camera, now, me);
@@ -354,12 +357,35 @@ export class RiftRenderer {
         ctx.restore();
       }
 
-      // 15. Smart Pings
+      // 15. Smart Pings (4 distinct styles & symbols)
       for (const pg of snap.pings) {
         const pulse = (now * 0.004) % 1;
-        ctx.strokeStyle = pg.kind === 'danger' ? '#ff5555' : '#66d9ff';
+        const pCol =
+          pg.kind === 'danger' ? '#ff5555' :
+          pg.kind === 'missing' ? '#ffd859' :
+          pg.kind === 'omw' ? '#5ed2ff' :
+          '#4fe08f';
+        const pGlyph =
+          pg.kind === 'danger' ? '!' :
+          pg.kind === 'missing' ? '?' :
+          pg.kind === 'omw' ? '→' :
+          '⚑';
+        ctx.save();
+        ctx.globalAlpha = 0.95 - pulse * 0.55;
+        ctx.strokeStyle = pCol;
         ctx.lineWidth = 4;
-        ctx.beginPath(); ctx.arc(pg.x, pg.y, 20 + pulse * 52, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(pg.x, pg.y, 18 + pulse * 58, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = 'rgba(8,16,24,0.85)';
+        ctx.strokeStyle = pCol;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(pg.x, pg.y, 16, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = pCol;
+        ctx.font = '900 18px system-ui';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pGlyph, pg.x, pg.y + 1);
+        ctx.restore();
       }
 
       // 16. Soft Feathered Fog of War
@@ -383,6 +409,49 @@ export class RiftRenderer {
 
     ctx.restore();
     if (snap) this.drawMinimap(ctx, camera, snap, myTeam, mySlot);
+    if (input.pingWheel?.active) this.drawPingWheel(ctx, input.pingWheel);
+    ctx.restore();
+  }
+
+  private drawPingWheel(
+    ctx: CanvasRenderingContext2D,
+    pw: NonNullable<InputController['pingWheel']>
+  ): void {
+    const items = [
+      { kind: 'danger', label: 'DANGER', glyph: '!', color: '#ff5c5c', ang: -Math.PI / 2 },
+      { kind: 'omw', label: 'ON MY WAY', glyph: '→', color: '#5ed2ff', ang: 0 },
+      { kind: 'assist', label: 'ASSIST', glyph: '⚑', color: '#4fe08f', ang: Math.PI / 2 },
+      { kind: 'missing', label: 'MISSING', glyph: '?', color: '#ffd859', ang: Math.PI }
+    ] as const;
+
+    ctx.save();
+    ctx.translate(pw.screenX, pw.screenY);
+    ctx.fillStyle = 'rgba(7, 15, 24, 0.78)';
+    ctx.strokeStyle = 'rgba(200, 170, 110, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 74, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    for (const it of items) {
+      const selected = pw.selected === it.kind;
+      const sx = Math.cos(it.ang) * 46;
+      const sy = Math.sin(it.ang) * 46;
+      ctx.fillStyle = selected ? it.color : 'rgba(255,255,255,0.08)';
+      ctx.strokeStyle = selected ? '#ffffff' : it.color;
+      ctx.lineWidth = selected ? 2.5 : 1.5;
+      ctx.beginPath(); ctx.arc(sx, sy, selected ? 21 : 17, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = selected ? '#0a121a' : it.color;
+      ctx.font = `900 ${selected ? 18 : 15}px system-ui`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(it.glyph, sx, sy + 1);
+    }
+
+    const active = items.find((i) => i.kind === pw.selected)!;
+    ctx.fillStyle = active.color;
+    ctx.font = '800 10px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(active.label, 0, 0);
     ctx.restore();
   }
 
@@ -538,7 +607,8 @@ export class RiftRenderer {
       const x = p + off * 0.7;
       const y = p - off * 0.7;
       ctx.beginPath();
-      ctx.arc(x, y, 28, -0.4, 1.3);
+      if (getTerrainAtWorld(x, y) !== TERRAIN_RIVER || getTerrainAtWorld(x+28, y+12) !== TERRAIN_RIVER) continue;
+      ctx.ellipse(x, y, 24, 6, 0.15, 0.2, 2.9);
       ctx.stroke();
     }
     ctx.restore();
@@ -567,20 +637,31 @@ export class RiftRenderer {
       const meNear = me && me.alive && dist(me.x, me.y, (r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2) < 420;
 
       ctx.save();
-      // Subtle grounded shadow
-      ctx.fillStyle = 'rgba(10, 26, 14, 0.55)';
-      ctx.beginPath(); ctx.roundRect(r.x1, r.y1, w, h, 26); ctx.fill();
-
-      // Organic overlapping swaying grass tufts
-      const sway = Math.sin(now * 0.0024 + b.id * 1.1) * 4.5;
-      for (let y = r.y1 + 26; y < r.y2 - 12; y += 38) {
-        for (let x = r.x1 + 26; x < r.x2 - 12; x += 42) {
-          ctx.fillStyle = '#1e5428';
-          ctx.beginPath(); ctx.arc(x + sway * 0.4, y + 3, 22, 0, Math.PI * 2); ctx.fill();
-          ctx.fillStyle = '#337d3a';
-          ctx.beginPath(); ctx.arc(x + sway, y, 17, 0, Math.PI * 2); ctx.fill();
-          ctx.fillStyle = 'rgba(128, 204, 96, 0.48)';
-          ctx.beginPath(); ctx.arc(x - 4 + sway * 1.2, y - 4, 9, 0, Math.PI * 2); ctx.fill();
+      const sway = Math.sin(now * 0.0024 + b.id * 1.1) * 4;
+      ctx.fillStyle = '#153e32db';
+      ctx.beginPath(); ctx.roundRect(r.x1, r.y1, w, h, 20); ctx.fill();
+      // Clustered reeds stay within a few pixels of the concealment boundary.
+      for (let j = 0; j < h - 6; j += 10) {
+        for (let i = 6; i < w - 4; i += 8) {
+          const phase = i * 17 + j * 23 + b.id;
+          const x = r.x1 + i + 4 * Math.sin(phase);
+          const y = r.y1 + j + 10 + 3 * Math.cos(phase);
+          const height = 26 + 9 * Math.sin(phase * 3.7);
+          const bend = sway + Math.sin(phase * 0.72) * 14;
+          ctx.fillStyle = Math.cos(phase) < 0 ? '#3f8044' : '#265d39';
+          ctx.beginPath();
+          ctx.moveTo(x-7,y+2);
+          ctx.quadraticCurveTo(x-8,y-13,x+bend,y-height);
+          ctx.lineTo(x+1,y-10);
+          ctx.lineTo(x+9+bend,y-height*0.83);
+          ctx.lineTo(x+5,y+2);
+          ctx.fill();
+          ctx.fillStyle = Math.sin(phase) > 0 ? '#98bf53' : '#74a449';
+          ctx.beginPath();
+          ctx.moveTo(x-5,y-9);
+          ctx.lineTo(x+bend,y-height);
+          ctx.lineTo(x-1,y-11);
+          ctx.fill();
         }
       }
 
@@ -641,57 +722,58 @@ export class RiftRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Inner turret silhouette
-      ctx.rotate(now * 0.0012 * (isBlue ? 1 : -1));
-      ctx.fillStyle = s.invulnerable ? '#99a8b4' : col;
-      ctx.beginPath(); ctx.arc(0, 0, 17, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(-11, -11, 22, 22);
-      ctx.restore();
-    } else if (s.structureKind === 'inhibitor') {
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      ctx.fillStyle = isBlue ? '#3b4e5c' : '#2f2025';
-      ctx.strokeStyle = s.invulnerable ? '#90a2b0' : col;
-      ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.arc(0, 0, s.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.rotate(now * 0.002 * (isBlue ? 1 : -1));
-      ctx.fillStyle = col;
-      ctx.fillRect(-15, -15, 30, 30);
+      // A cut crystal, with a metal cap on protected structures.
+      this.drawCrystal(ctx, 19, isBlue, s.invulnerable, now);
       ctx.restore();
     } else {
-      // Grand Nexus Crystal
       ctx.save();
       ctx.translate(s.x, s.y);
-      const aura = ctx.createRadialGradient(0, 0, 20, 0, 0, s.radius + 45);
-      aura.addColorStop(0, isBlue ? 'rgba(85,185,255,0.55)' : 'rgba(255,95,82,0.55)');
-      aura.addColorStop(1, 'rgba(0,0,0,0)');
+      const radius = s.radius;
+      const nexus = s.structureKind === 'nexus';
+      const aura = ctx.createRadialGradient(0, 0, 20, 0, 0, radius + 50);
+      aura.addColorStop(0, isBlue ? '#60d7ffcc' : '#ff6048cc');
+      aura.addColorStop(1, '#16223100');
       ctx.fillStyle = aura;
-      ctx.beginPath(); ctx.arc(0, 0, s.radius + 45, 0, Math.PI * 2); ctx.fill();
-
-      ctx.fillStyle = isBlue ? '#2a3c4d' : '#2b1b20';
-      ctx.strokeStyle = isBlue ? '#e8c468' : '#ff7a68';
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI) / 3;
-        const px = Math.cos(a) * s.radius;
-        const py = Math.sin(a) * s.radius;
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      ctx.beginPath(); ctx.arc(0,0,radius+50,0,2*Math.PI); ctx.fill();
+      ctx.fillStyle = isBlue ? '#253d4f' : '#382529';
+      ctx.strokeStyle = isBlue ? '#cbad73' : '#bd7154';
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(0,0,radius,0,2*Math.PI); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0,0,radius-10,0,2*Math.PI); ctx.stroke();
+      for (let i=0; i<8; i++) {
+        ctx.rotate(Math.PI/4);
+        ctx.fillStyle = '#dbc18e';
+        ctx.beginPath();
+        ctx.moveTo(0,radius+9); ctx.lineTo(-9,radius); ctx.lineTo(0,radius-16); ctx.lineTo(9,radius);
+        ctx.fill();
       }
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-
-      ctx.rotate(now * 0.0018);
-      ctx.fillStyle = s.invulnerable ? '#b4c4d0' : col;
-      ctx.fillRect(-24, -24, 48, 48);
-      ctx.rotate(-now * 0.0036);
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI * 2); ctx.fill();
+      this.drawCrystal(ctx, nexus ? 39 : 24, isBlue, s.invulnerable, now);
       ctx.restore();
     }
 
     this.drawBar(ctx, s.x, s.y - s.radius - 16, 86, 8, s.hp, s.maxHp, 0, col);
+  }
+
+  private drawCrystal(ctx: CanvasRenderingContext2D, size: number, blue: boolean, protectedCore: boolean, now: number): void {
+    ctx.save();
+    ctx.translate(0, -size*0.14 + Math.sin(now*0.003)*2);
+    ctx.scale(size,size);
+    const facet = (color: string, x: number, y: number, x2: number, y2: number) => {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x2,y2); ctx.lineTo(-0.18,-0.21); ctx.fill();
+    };
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = blue ? '#31ccff' : '#ff4126';
+    facet(blue ? '#b4ffff' : '#ffe7b0',0,-1.45,-0.91,0);
+    facet(blue ? '#43e9ff' : '#ff8969',0,-1.45,0.91,0);
+    facet(blue ? '#178de2' : '#e03a25',-0.91,0,0,1.23);
+    facet(blue ? '#2959a1' : '#931b35',0.91,0,0,1.23);
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = protectedCore ? '#f7d89c' : '#ffffff88';
+    ctx.lineWidth = protectedCore ? 0.1 : 0.04;
+    ctx.beginPath(); ctx.moveTo(0,-1.45); ctx.lineTo(-0.91,0); ctx.lineTo(0,1.23); ctx.lineTo(0.91,0); ctx.closePath(); ctx.stroke();
+    ctx.restore();
   }
 
   private drawMonster(ctx: CanvasRenderingContext2D, mo: MonsterView, now: number): void {
@@ -878,6 +960,22 @@ export class RiftRenderer {
       ctx.beginPath(); ctx.arc(0, 0, c.radius + 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
 
+    // Exhausted amber chains aura
+    if (c.exhausted) {
+      ctx.strokeStyle = '#e8a238';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 11, now * 0.005, now * 0.005 + Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Ghosting blue-white speed wind aura
+    if (c.ghosting) {
+      ctx.strokeStyle = 'rgba(126, 224, 255, 0.88)';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 13, now * 0.012, now * 0.012 + Math.PI * 1.4); ctx.stroke();
+    }
+
     // Ignite flames orbiting target
     if (c.ignited) {
       for (let i = 0; i < 3; i++) {
@@ -981,13 +1079,25 @@ export class RiftRenderer {
 
     ctx.save();
     // Blit pre-rendered high-detail minimap
-    ctx.drawImage(this.minimapBase, mm.x, mm.y, mm.size, mm.size);
+    ctx.drawImage(this.minimapArt.naturalWidth ? this.minimapArt : this.minimapBase, mm.x, mm.y, mm.size, mm.size);
+    if (this.minimapArt.naturalWidth) {
+      ctx.fillStyle = '#3b743f';
+      for (const { rect } of RIFT_BUSHES) {
+        ctx.fillRect(mm.x + rect.x1*s, mm.y + rect.y1*s, (rect.x2-rect.x1)*s, (rect.y2-rect.y1)*s);
+      }
+    }
     // Overlay soft Fog of War on minimap
     ctx.drawImage(this.fowCanvas, mm.x, mm.y, mm.size, mm.size);
     ctx.strokeStyle = 'rgba(200,170,110,0.75)';
     ctx.lineWidth = 2;
     ctx.strokeRect(mm.x, mm.y, mm.size, mm.size);
 
+    for (const [p, tint] of [[BARON_PIT, '#cc96ff'], [DRAGON_PIT, '#ffbb47']] as const) {
+      const x = mm.x + p.x * s, y = mm.y + p.y * s;
+      ctx.fillStyle = tint; ctx.strokeStyle = '#08121a'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(x,y-5); ctx.lineTo(x+4,y); ctx.lineTo(x,y+5); ctx.lineTo(x-4,y); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+    }
     for (const st of snap.structures) {
       if (!st.alive) continue;
       ctx.fillStyle = st.team === 'blue' ? BLUE : RED;
@@ -998,6 +1108,10 @@ export class RiftRenderer {
       if (!m.alive) continue;
       ctx.fillStyle = m.team === 'blue' ? BLUE : RED;
       ctx.fillRect(mm.x + m.x * s - 1, mm.y + m.y * s - 1, 2, 2);
+    }
+    for (const ward of snap.wards) {
+      ctx.fillStyle = '#75ffbb';
+      ctx.beginPath(); ctx.arc(mm.x + ward.x*s, mm.y + ward.y*s, 2.5, 0, Math.PI*2); ctx.fill();
     }
     for (const c of snap.champions) {
       if (!c.alive) continue;
@@ -1025,6 +1139,16 @@ export class RiftRenderer {
     ctx.strokeStyle = '#f0d38c';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(mm.x + camera.worldLeft * s, mm.y + camera.worldTop * s, camera.viewWidth * s, camera.viewHeight * s);
+    for (const ping of snap.pings) {
+      const x = mm.x + ping.x * s, y = mm.y + ping.y * s;
+      ctx.strokeStyle =
+        ping.kind === 'danger' ? '#ff695c' :
+        ping.kind === 'missing' ? '#ffd859' :
+        ping.kind === 'omw' ? '#5ed2ff' :
+        '#4fe08f';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 6 + (snap.tick % 24) * 0.45, 0, Math.PI * 2); ctx.stroke();
+    }
     ctx.restore();
   }
 }

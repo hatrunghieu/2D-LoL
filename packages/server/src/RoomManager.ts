@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
+  ALL_CHAMPIONS,
+  ALL_SUMMONER_SPELLS,
   CHAMPION_BY_ROLE,
   CHAMPION_SPECS,
   ROLE_BY_CHAMPION,
@@ -12,6 +14,7 @@ import {
   type S2CMessage,
   type SlotConfig,
   type SlotId,
+  type SummonerSpellId,
   type Team
 } from '@glasswake/shared';
 import type { WebSocket } from 'ws';
@@ -25,8 +28,8 @@ interface RoomSlot {
   isBot: boolean;
   connected: boolean;
   playerName: string;
-  spellD: 'flash' | 'ignite' | 'smite';
-  spellF: 'flash' | 'ignite' | 'smite';
+  spellD: SummonerSpellId;
+  spellF: SummonerSpellId;
   reconnectToken: string;
   socket: WebSocket | null;
 }
@@ -110,12 +113,39 @@ export class RoomManager {
     for (const s of room.slots) send(s.socket, { type: 'room_state', room: state });
   }
 
-  private claimSlot(room: RoomRecord, team: Team, champion: ChampionId, ws: WebSocket, name: string): RoomSlot | null {
+  private resolveSpellPair(
+    currentD: SummonerSpellId,
+    currentF: SummonerSpellId,
+    reqD?: SummonerSpellId,
+    reqF?: SummonerSpellId
+  ): { d: SummonerSpellId; f: SummonerSpellId } {
+    const valid = (s: SummonerSpellId | undefined): s is SummonerSpellId =>
+      Boolean(s && ALL_SUMMONER_SPELLS.includes(s));
+    let d = valid(reqD) ? reqD : currentD;
+    let f = valid(reqF) ? reqF : currentF;
+    if (d === f) {
+      if (valid(reqD) && !valid(reqF)) f = currentD;
+      else if (valid(reqF) && !valid(reqD)) d = currentF;
+      if (d === f) f = d === 'flash' ? 'ignite' : 'flash';
+    }
+    return { d, f };
+  }
+
+  private claimSlot(
+    room: RoomRecord,
+    team: Team,
+    champion: ChampionId,
+    ws: WebSocket,
+    name: string,
+    spellD?: SummonerSpellId,
+    spellF?: SummonerSpellId
+  ): RoomSlot | null {
     const desiredRole = ROLE_BY_CHAMPION[champion];
     let pick = room.slots.find((s) => s.team === team && s.role === desiredRole && s.isBot);
     if (!pick) pick = room.slots.find((s) => s.team === team && s.isBot);
     if (!pick) return null;
     const spec = CHAMPION_SPECS[champion];
+    const spells = this.resolveSpellPair(spec.defaultD, spec.defaultF, spellD, spellF);
     pick.champion = champion;
     pick.isBot = false;
     pick.connected = true;
@@ -123,8 +153,8 @@ export class RoomManager {
     // A seat can be reclaimed in the lobby. Never reuse its previous owner's token.
     pick.reconnectToken = makeToken();
     pick.playerName = name.slice(0, 16);
-    pick.spellD = spec.defaultD;
-    pick.spellF = spec.defaultF;
+    pick.spellD = spells.d;
+    pick.spellF = spells.f;
     return pick;
   }
 
@@ -144,7 +174,15 @@ export class RoomManager {
           slots: createInitial10Slots(),
           match: null
         };
-        const slot = this.claimSlot(room, msg.team, msg.champion, ws, msg.playerName ?? 'Summoner')!;
+        const slot = this.claimSlot(
+          room,
+          msg.team,
+          msg.champion,
+          ws,
+          msg.playerName ?? 'Summoner',
+          msg.spellD,
+          msg.spellF
+        )!;
         this.rooms.set(code, room);
         this.socketMeta.set(ws, { roomCode: code, slot: slot.slot });
         send(ws, {
@@ -170,7 +208,15 @@ export class RoomManager {
         }
         const team: Team = msg.team ?? 'red';
         const champ: ChampionId = msg.champion ?? 'ahri';
-        const slot = this.claimSlot(room, team, champ, ws, msg.playerName ?? 'Challenger');
+        const slot = this.claimSlot(
+          room,
+          team,
+          champ,
+          ws,
+          msg.playerName ?? 'Challenger',
+          msg.spellD,
+          msg.spellF
+        );
         if (!slot) {
           send(ws, { type: 'error', message: `${team.toUpperCase()} team is full` });
           return;
@@ -225,6 +271,75 @@ export class RoomManager {
           });
           this.broadcastRoom(room);
         }
+        break;
+      }
+
+      case 'update_slot': {
+        const meta = this.socketMeta.get(ws);
+        if (!meta) return;
+        const room = this.rooms.get(meta.roomCode);
+        if (!room || room.phase !== 'lobby') return;
+        let cur = room.slots[meta.slot];
+        if (!cur || cur.socket !== ws) return;
+
+        const nextChamp: ChampionId =
+          msg.champion && ALL_CHAMPIONS.includes(msg.champion) ? msg.champion : cur.champion;
+        const nextTeam: Team = msg.team === 'blue' || msg.team === 'red' ? msg.team : cur.team;
+        let movedSlot = false;
+
+        if (nextTeam !== cur.team) {
+          const desiredRole = ROLE_BY_CHAMPION[nextChamp];
+          const target =
+            room.slots.find((s) => s.team === nextTeam && s.role === desiredRole && s.isBot) ??
+            room.slots.find((s) => s.team === nextTeam && s.isBot);
+          if (!target) {
+            send(ws, { type: 'error', message: `${nextTeam.toUpperCase()} team is full` });
+            return;
+          }
+          // Preserve human info & reconnectToken, return vacated slot to default bot
+          const name = cur.playerName;
+          const token = cur.reconnectToken;
+          const prevD = cur.spellD;
+          const prevF = cur.spellF;
+          const oldDefChamp = CHAMPION_BY_ROLE[cur.role];
+          const oldDefSpec = CHAMPION_SPECS[oldDefChamp];
+          cur.champion = oldDefChamp;
+          cur.isBot = true;
+          cur.connected = false;
+          cur.socket = null;
+          cur.reconnectToken = makeToken();
+          cur.playerName = `${oldDefSpec.name} Bot`;
+          cur.spellD = oldDefSpec.defaultD;
+          cur.spellF = oldDefSpec.defaultF;
+
+          target.isBot = false;
+          target.connected = true;
+          target.socket = ws;
+          target.playerName = name;
+          target.reconnectToken = token;
+          target.spellD = prevD;
+          target.spellF = prevF;
+          this.socketMeta.set(ws, { roomCode: room.roomCode, slot: target.slot });
+          cur = target;
+          movedSlot = true;
+        }
+
+        cur.champion = nextChamp;
+        const spells = this.resolveSpellPair(cur.spellD, cur.spellF, msg.spellD, msg.spellF);
+        cur.spellD = spells.d;
+        cur.spellF = spells.f;
+
+        if (movedSlot) {
+          send(ws, {
+            type: 'room_joined',
+            roomCode: room.roomCode,
+            slot: cur.slot,
+            team: cur.team,
+            reconnectToken: cur.reconnectToken,
+            room: this.toRoomState(room)
+          });
+        }
+        this.broadcastRoom(room);
         break;
       }
 

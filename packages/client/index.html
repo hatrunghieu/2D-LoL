@@ -26,9 +26,10 @@
           <div class="section-row two-col">
             <div>
               <label class="field-label">Mode</label>
-              <div class="segmented" id="mode-select">
+              <div class="segmented three-col" id="mode-select">
                 <button data-mode="solo" class="seg-btn active">5v5 vs Bots</button>
-                <button data-mode="mp" class="seg-btn">Multiplayer Room</button>
+                <button data-mode="practice" class="seg-btn">Practice Tool</button>
+                <button data-mode="mp" class="seg-btn">Multiplayer</button>
               </div>
             </div>
             <div>
@@ -47,15 +48,28 @@
 
           <div class="section-row two-col">
             <div>
+              <label class="field-label">Summoner Spells (D / F)</label>
+              <div class="spell-picker-wrap">
+                <div class="spell-slot-group">
+                  <span class="spell-slot-tag">D</span>
+                  <div class="spell-icon-row" id="spell-d-picker"></div>
+                </div>
+                <div class="spell-slot-group">
+                  <span class="spell-slot-tag">F</span>
+                  <div class="spell-icon-row" id="spell-f-picker"></div>
+                </div>
+              </div>
+            </div>
+            <div>
               <label class="field-label">Cast Mode</label>
               <div class="segmented" id="cast-select">
                 <button data-cast="quick" class="seg-btn active">Quick Cast</button>
                 <button data-cast="indicator" class="seg-btn">With Indicator</button>
               </div>
-            </div>
-            <div id="mp-name-wrap" class="hidden">
-              <label class="field-label" for="player-name-input">Summoner Name</label>
-              <input id="player-name-input" class="text-input" type="text" maxlength="16" value="Summoner" />
+              <div id="mp-name-wrap" class="hidden" style="margin-top:8px;">
+                <label class="field-label" for="player-name-input">Summoner Name</label>
+                <input id="player-name-input" class="text-input" type="text" maxlength="16" value="Summoner" />
+              </div>
             </div>
           </div>
 
@@ -79,6 +93,23 @@
             <span>Room Code: <strong id="lobby-code">------</strong></span>
             <button id="copy-code-btn" class="mini-btn">Copy Code</button>
           </div>
+          <div class="lobby-controls" id="lobby-controls">
+            <label>Team
+              <select id="lobby-team-select" class="lobby-select">
+                <option value="blue">Blue</option>
+                <option value="red">Red</option>
+              </select>
+            </label>
+            <label>Champion
+              <select id="lobby-champ-select" class="lobby-select"></select>
+            </label>
+            <label>D
+              <select id="lobby-d-select" class="lobby-select"></select>
+            </label>
+            <label>F
+              <select id="lobby-f-select" class="lobby-select"></select>
+            </label>
+          </div>
           <div class="lobby-teams">
             <div>
               <div class="team-heading blue">BLUE TEAM</div>
@@ -100,7 +131,8 @@
           <span><b>RMB</b> Move/Attack</span>
           <span><b>Q/W/E/R</b> Skills</span>
           <span><b>Ctrl+Q/W/E/R</b> Level Up</span>
-          <span><b>D/F</b> Flash / Ignite·Smite</span>
+          <span><b>D/F</b> Summoner Spells</span>
+          <span><b>Alt+Click / G</b> Ping Wheel</span>
           <span><b>4</b> Ward</span>
           <span><b>B</b> Recall</span>
           <span><b>P</b> Shop</span>
@@ -133,6 +165,21 @@
         <span class="obj-badge" id="hud-blue-drake">B Drk: 0</span>
         <span class="obj-badge" id="hud-red-drake">R Drk: 0</span>
         <span class="obj-badge baron hidden" id="hud-baron-badge">BARON</span>
+      </div>
+
+      <div id="practice-panel" class="practice-panel hidden">
+        <div class="practice-head">
+          <span>PRACTICE TOOL</span>
+          <button id="prac-collapse-btn" class="mini-btn">–</button>
+        </div>
+        <div id="practice-body" class="practice-body">
+          <button id="prac-gold-btn" class="prac-btn">+5000 Gold</button>
+          <button id="prac-level-btn" class="prac-btn">+1 Level</button>
+          <button id="prac-refresh-btn" class="prac-btn">Refresh CDs &amp; HP</button>
+          <button id="prac-dummy-btn" class="prac-btn">Spawn Dummy</button>
+          <button id="prac-minions-btn" class="prac-btn">Minions: ON</button>
+          <button id="prac-mid-btn" class="prac-btn">Teleport Mid</button>
+        </div>
       </div>
 
       <div id="announcer" class="announcer hidden"></div>

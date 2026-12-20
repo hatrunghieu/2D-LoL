@@ -7,6 +7,7 @@ import {
   type RiftSnapshot,
   type RoomStateInfo,
   type SlotId,
+  type SummonerSpellId,
   type Team
 } from '@glasswake/shared';
 
@@ -48,6 +49,9 @@ export class LocalRiftTransport implements IGameTransport {
   private slot: SlotId;
   private team: Team;
   private champion: ChampionId;
+  private spellD?: SummonerSpellId;
+  private spellF?: SummonerSpellId;
+  private practiceMode: boolean;
   private seed: number;
   private paused = false;
   private rafId: number | null = null;
@@ -55,9 +59,19 @@ export class LocalRiftTransport implements IGameTransport {
   private accum = 0;
   private visHandler: () => void;
 
-  constructor(team: Team, champion: ChampionId, seed = 2026) {
+  constructor(
+    team: Team,
+    champion: ChampionId,
+    seed = 2026,
+    spellD?: SummonerSpellId,
+    spellF?: SummonerSpellId,
+    practiceMode = false
+  ) {
     this.team = team;
     this.champion = champion;
+    this.spellD = spellD;
+    this.spellF = spellF;
+    this.practiceMode = practiceMode;
     this.seed = seed | 0;
     const roleIdx = { garen: 0, lee_sin: 1, ahri: 2, ezreal: 3, lux: 4 }[champion];
     this.slot = (team === 'blue' ? 0 : 5) + roleIdx;
@@ -75,7 +89,9 @@ export class LocalRiftTransport implements IGameTransport {
   private makeSim(): RiftSimulation {
     return new RiftSimulation({
       seed: this.seed,
-      slots: createDefault5v5Slots(this.team, this.champion, this.slot)
+      slots: createDefault5v5Slots(this.team, this.champion, this.slot, this.spellD, this.spellF),
+      practiceMode: this.practiceMode,
+      disableBots: this.practiceMode
     });
   }
 
@@ -88,14 +104,16 @@ export class LocalRiftTransport implements IGameTransport {
       this.lastMs = now;
       if (!this.paused && this.sim.matchResult === 'ongoing') {
         this.accum += dt;
-        let stepped = false;
+        let frame: RiftSnapshot | undefined;
         while (this.accum >= TICK_MS) {
           this.accum -= TICK_MS;
           this.sim.step();
-          stepped = true;
+          const snap = this.sim.getTeamSnapshot(this.team);
+          if (frame) snap.events.unshift(...frame.events);
+          frame = snap;
           if (this.sim.matchResult !== 'ongoing') break;
         }
-        if (stepped) this.onSnapshot?.(this.sim.getTeamSnapshot(this.team));
+        if (frame) this.onSnapshot?.(frame);
       }
       this.rafId = requestAnimationFrame(loop);
     };

@@ -30,6 +30,9 @@ interface Effect {
     | 'lux_r_beam'
     | 'flash_blink'
     | 'ignite_cast'
+    | 'heal_burst'
+    | 'exhaust_cast'
+    | 'ghost_cast'
     | 'smite_bolt'
     | 'level_up';
   x: number;
@@ -363,6 +366,42 @@ export class VfxSystem {
         this.emitBurst(ev.x, ev.y, 16, 60, 210, 5, 10, 0.24, 0.48, ['#ffd452', '#ff6e32', '#ff3030'], 'dot', -80);
         break;
 
+      case 'heal_burst':
+        this.pushEffect({
+          kind: 'heal_burst',
+          x: ev.x,
+          y: ev.y,
+          color: '#57f29c',
+          secondary: '#fff5b8',
+          duration: 0.62
+        });
+        this.emitBurst(ev.x, ev.y, 18, 45, 190, 4, 9, 0.35, 0.65, ['#57f29c', '#baffd4', '#fff5b8'], 'star', -120);
+        break;
+
+      case 'exhaust_cast':
+        this.pushEffect({
+          kind: 'exhaust_cast',
+          x: ev.x,
+          y: ev.y,
+          color: '#e8a238',
+          secondary: '#593310',
+          duration: 0.46
+        });
+        this.emitBurst(ev.x, ev.y, 14, 50, 175, 4, 8, 0.24, 0.48, ['#f2b84b', '#b86e20', '#4a2b10'], 'dot', 40);
+        break;
+
+      case 'ghost_cast':
+        this.pushEffect({
+          kind: 'ghost_cast',
+          x: ev.x,
+          y: ev.y,
+          color: '#7ee0ff',
+          secondary: '#ffffff',
+          duration: 0.5
+        });
+        this.emitBurst(ev.x, ev.y, 16, 80, 240, 4, 9, 0.28, 0.52, ['#7ee0ff', '#d4f6ff', '#ffffff'], 'spark');
+        break;
+
       case 'smite_bolt':
         this.pushEffect({
           kind: 'smite_bolt',
@@ -648,6 +687,35 @@ export class VfxSystem {
         ctx.strokeStyle = e.color;
         ctx.lineWidth = 7 * inv;
         ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'heal_burst') {
+        const rad = 24 + easeOutCubic(t) * 78;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 7 * inv + 1;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = e.secondary;
+        const cw = 8 * inv + 3;
+        const ch = 26 * (0.6 + 0.5 * easeOutCubic(t));
+        ctx.fillRect(e.x - cw / 2, e.y - ch / 2 - t * 24, cw, ch);
+        ctx.fillRect(e.x - ch / 2, e.y - cw / 2 - t * 24, ch, cw);
+      } else if (e.kind === 'exhaust_cast') {
+        const rad = 74 - easeOutCubic(t) * 42;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 8 * inv + 2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = e.secondary;
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(e.x - 24, e.y - 24); ctx.lineTo(e.x + 24, e.y + 24); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(e.x + 24, e.y - 24); ctx.lineTo(e.x - 24, e.y + 24); ctx.stroke();
+      } else if (e.kind === 'ghost_cast') {
+        const rad = 20 + easeOutCubic(t) * 72;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 6 * inv + 1;
+        ctx.setLineDash([16, 12]);
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, t * 4, t * 4 + Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
       } else if (e.kind === 'level_up') {
         const g = ctx.createLinearGradient(e.x - 40, e.y, e.x + 40, e.y);
         g.addColorStop(0, 'rgba(255,224,102,0)');

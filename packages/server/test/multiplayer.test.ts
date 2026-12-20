@@ -109,11 +109,16 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
       if (c.team === 'blue') { c.x = 500; c.y = 7500; }
     }
 
-    const bSnapP = cBlue.waitNext((m) => m.type === 'snapshot');
+    const bSnapP = cBlue.waitNext((m) => m.type === 'snapshot' && m.snapshot.tick === 2);
+    match.sim.queueCommand({ slot: blueJoin.msg.slot, seq: 1, intent: 'ping', pingKind: 'danger', x: 600, y: 7200 });
+    const redSnapP = cRed.waitNext((m) => m.type === 'snapshot' && m.snapshot.tick === 2);
     match.stepOnce();
     match.stepOnce();
     const bSnap = await bSnapP;
     expect(bSnap.raw).not.toContain(`"id":${redGaren.id}`);
+    const redSnap = await redSnapP;
+    expect(bSnap.msg.type === 'snapshot' && bSnap.msg.snapshot.events.filter(e => e.type === 'ping')).toHaveLength(1);
+    expect(redSnap.msg.type === 'snapshot' && redSnap.msg.snapshot.events.filter(e => e.type === 'ping')).toHaveLength(0);
 
     const blue = match.sim.getChampionBySlot(blueJoin.msg.slot);
     cBlue.send({ type: 'command', cmd: { seq: 41, intent: 'move', x: 2500, y: 5500 } });
@@ -238,5 +243,49 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
     expect((await reply).msg.type).toBe('error');
     expect(room.slots[slot]!.connected).toBe(false);
     await stale.close();
+  });
+
+  it('updates team, champion, and custom D/F summoner spells live in the lobby via update_slot', async () => {
+    server = createServer({ tickMs: 0 });
+    const url = `ws://127.0.0.1:${await server.listen(0)}/ws`;
+
+    const c = new TestWS(url);
+    await c.waitOpen();
+    const joinP = c.waitNext((m) => m.type === 'room_joined');
+    c.send({ type: 'create_room', team: 'blue', champion: 'ahri', playerName: 'Tester', spellD: 'flash', spellF: 'heal' });
+    const joined = await joinP;
+    if (joined.msg.type !== 'room_joined') throw new Error('expected room_joined');
+    const { roomCode } = joined.msg;
+    expect(joined.msg.room.slots[joined.msg.slot]).toMatchObject({
+      team: 'blue',
+      champion: 'ahri',
+      spellD: 'flash',
+      spellF: 'heal'
+    });
+
+    const movedP = c.waitNext((m) => m.type === 'room_joined' && m.team === 'red');
+    c.send({ type: 'update_slot', team: 'red', champion: 'ezreal', spellD: 'ghost', spellF: 'exhaust' });
+    const moved = await movedP;
+    if (moved.msg.type !== 'room_joined') throw new Error('expected room_joined');
+    expect(moved.msg.room.slots[moved.msg.slot]).toMatchObject({
+      team: 'red',
+      champion: 'ezreal',
+      spellD: 'ghost',
+      spellF: 'exhaust'
+    });
+    // Old blue seat returned to bot
+    expect(moved.msg.room.slots[joined.msg.slot]!.isBot).toBe(true);
+
+    const startP = c.waitNext((m) => m.type === 'match_started');
+    c.send({ type: 'start_match' });
+    await startP;
+
+    const match = server.roomManager.rooms.get(roomCode)!.match!;
+    const hero = match.sim.getChampionBySlot(moved.msg.slot);
+    expect(hero.team).toBe('red');
+    expect(hero.champion).toBe('ezreal');
+    expect(hero.spellD).toBe('ghost');
+    expect(hero.spellF).toBe('exhaust');
+    await c.close();
   });
 });

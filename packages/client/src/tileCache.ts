@@ -8,14 +8,10 @@ import {
   LANE_WAYPOINTS,
   RED_FOUNTAIN,
   TERRAIN_BLUE_BASE,
-  TERRAIN_BLUE_FOUNTAIN,
   TERRAIN_GRID,
-  TERRAIN_RED_BASE,
-  TERRAIN_RED_FOUNTAIN,
   TERRAIN_RIVER,
   TERRAIN_WALL,
-  WORLD_SIZE,
-  type Vec2
+  WORLD_SIZE
 } from '@glasswake/shared';
 
 interface CachedTile {
@@ -29,6 +25,31 @@ const TILE_SIZE = 512;
 const RASTER_RES = 256; // Per-pixel SDF shader resolution (upscaled cleanly to 512x512)
 const MAX_TILES = 32;
 const MAX_BYTES = 32 * 1024 * 1024;
+
+// The supplied overview is in perspective. Row anchors map world Y to
+// image Y and the width of the playable field at that depth (1280 × 851).
+const ROWS = [
+  [0, 66, 722], [900, 128, 738], [2400, 232, 795],
+  [4000, 355, 853], [5600, 498, 915], [7150, 660, 978], [8000, 758, 1010]
+] as const;
+
+function projectOverview(image: HTMLImageElement): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  // Low frequency color only. Structures, obstacles and traversable space
+  // come from the simulation, never from the perspective rendering.
+  canvas.width = canvas.height = GRID_DIM;
+  const ctx = canvas.getContext('2d')!;
+  for (let row = 0; row < GRID_DIM; row++) {
+    const y = (row + 0.5) * GRID_CELL;
+    const index = ROWS.findIndex(([wy]) => wy > y);
+    const [ya, a, wa] = ROWS[index - 1]!;
+    const [yb, b, wb] = ROWS[index]!;
+    const t = (y - ya) / (yb - ya);
+    const width = wa + t * (wb - wa);
+    ctx.drawImage(image, 620 - width/2, a + t * (b - a) - 3, width, 6, 0, row, GRID_DIM, 1);
+  }
+  return canvas;
+}
 
 function hash2(x: number, y: number): number {
   let n = Math.imul(Math.floor(x), 374761393) + Math.imul(Math.floor(y), 668265263);
@@ -130,36 +151,76 @@ function isNearAnyLane(wx: number, wy: number): number {
   return minD;
 }
 
-function getTreePalette(wx: number, wy: number): [string, string, string] {
-  if (Math.hypot(wx - BARON_PIT.x, wy - BARON_PIT.y) < 1200) {
-    return ['#241930', '#3d284f', '#5d3b75']; // Void-touched dark plum canopy
-  }
-  if (wy < 4000 && wx < 4000) return ['#173638', '#225454', '#387d76']; // West mystical cyan-emerald
-  if (wy < 4000 && wx >= 4000) return ['#3d2519', '#6b3b24', '#9a5432']; // North autumn clay & copper
-  if (wy >= 4000 && wx < 4000) return ['#243a1f', '#3d632c', '#64923e']; // South sunlit olive-emerald
-  return ['#183823', '#275c36', '#42874d']; // East fairytale lush emerald
+// Sample all textures in world space so adjacent tiles share the same grain.
+function noise(x: number, y: number): number {
+  const i = Math.floor(x), j = Math.floor(y);
+  const u = x - i, v = y - j;
+  return (hash2(i, j) * (1 - u) + hash2(i + 1, j) * u) * (1 - v)
+    + (hash2(i, j + 1) * (1 - u) + hash2(i + 1, j + 1) * u) * v - 0.5;
 }
 
-/**
- * Exact Summoner's Rift SDF-shaded hand-painted LRU tile cache
- * driven by the 200x200 terrain grid extracted from Summoner's_Rift_Minimap.webp.
- */
+type Brush = CanvasRenderingContext2D;
+
+function polygon(ctx: Brush, color: string, ...points: number[]): void {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < points.length; i += 2) ctx.lineTo(points[i]!, points[i + 1]!);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function ring(ctx: Brush, x: number, y: number, r: number, color: string, width: number): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+// Rotated stone courses with staggered joints, chipped edges and a sunlit bevel.
+function masonry(x: number, y: number, size: number): number {
+  const v = (x + y) * 0.707 / size;
+  const row = Math.floor(v);
+  const u = (x - y) * 0.707 / (size * 1.55) + hash2(row, 33);
+  const col = Math.floor(u);
+  const dx = (u - col) * size * 1.55, dy = (v - row) * size;
+  const edge = Math.min(dx, size * 1.55 - dx, dy, size - dy);
+  const corner = Math.min(dx, size * 1.55 - dx) + Math.min(dy, size - dy);
+  const shade = (hash2(row, col) - 0.5) * 24;
+  if (edge < 1.6 || corner < 6) return -32;
+  return shade + (dy < 5 || dx < 3 ? 23 : dy > size - 5 ? -15 : 0);
+}
+
 export class RiftTileCache {
   private tiles = new Map<string, CachedTile>();
   private useCounter = 0;
   private bytes = 0;
   private wallSDF: Float32Array;
+  private baseSDF: Float32Array;
+  private laneDistances: Float32Array;
   private waterSDF: Float32Array;
   private scratchCanvas: HTMLCanvasElement;
   private scratchCtx: CanvasRenderingContext2D;
+  private overview?: HTMLCanvasElement;
 
   constructor() {
     this.wallSDF = buildSDF((code) => code === TERRAIN_WALL);
     this.waterSDF = buildSDF((code) => code === TERRAIN_RIVER);
+    this.baseSDF = buildSDF((code) => code >= TERRAIN_BLUE_BASE);
+    // Interpolate once per cell instead of measuring every pixel against every lane.
+    this.laneDistances = Float32Array.from(TERRAIN_GRID, (_, i) =>
+      isNearAnyLane((i % GRID_DIM + 0.5) * GRID_CELL, (Math.floor(i / GRID_DIM) + 0.5) * GRID_CELL));
     this.scratchCanvas = document.createElement('canvas');
     this.scratchCanvas.width = RASTER_RES;
     this.scratchCanvas.height = RASTER_RES;
     this.scratchCtx = this.scratchCanvas.getContext('2d')!;
+    const image = new Image();
+    image.onload = () => {
+      this.overview = projectOverview(image);
+      this.tiles.clear();
+      this.bytes = 0;
+    };
+    image.src = new URL("../../../1280px-Summoner's_Rift_map_s14.webp", import.meta.url).href;
   }
 
   public get tileWorldSize(): number {
@@ -217,127 +278,55 @@ export class RiftTileCache {
 
     for (let j = 0; j < RASTER_RES; j++) {
       const wy = oy + (j + 0.5) * step;
-      const cy = clamp(Math.floor(wy / GRID_CELL), 0, GRID_DIM - 1);
+
       for (let i = 0; i < RASTER_RES; i++) {
         const wx = ox + (i + 0.5) * step;
-        const cx = clamp(Math.floor(wx / GRID_CELL), 0, GRID_DIM - 1);
-        const code = TERRAIN_GRID[cy * GRID_DIM + cx]!;
         const wD = sampleSDF(this.wallSDF, wx, wy);
         const rD = sampleSDF(this.waterSDF, wx, wy);
 
-        // Low-frequency organic painterly texture noise
-        const n1 = Math.sin(wx * 0.017) * Math.cos(wy * 0.019) * 0.5 + 0.5;
-        const n2 = Math.sin(wx * 0.048 + wy * 0.031) * 0.5 + 0.5;
-        const grain = (n1 * 0.6 + n2 * 0.4 - 0.5) * 20;
-
-        let r = 38;
-        let g = 58;
-        let b = 42;
-
-        if (wD < 0) {
-          // Inside cliff wall / jungle plateau
-          if (wD > -1.45) {
-            // 2.5D normal-lit chiseled rock cliff face!
-            const gx = sampleSDF(this.wallSDF, wx + 20, wy) - sampleSDF(this.wallSDF, wx - 20, wy);
-            const gy = sampleSDF(this.wallSDF, wx, wy + 20) - sampleSDF(this.wallSDF, wx, wy - 20);
-            const gl = Math.hypot(gx, gy) || 1;
-            // Light from NW (-0.7, -0.7)
-            const ndotl = clamp((gx * 0.707 + gy * 0.707) / gl, -1, 1);
-            const shade = ndotl * 0.5 + 0.5;
-            const rim = clamp((wD + 1.45) / 1.45, 0, 1);
-            const strata = Math.sin(wD * 10 + n1 * 4) * 6;
-            r = 34 + shade * 68 * (0.55 + rim * 0.45) + strata + grain * 0.5;
-            g = 42 + shade * 70 * (0.55 + rim * 0.45) + strata + grain * 0.5;
-            b = 38 + shade * 58 * (0.55 + rim * 0.45) + strata + grain * 0.4;
-          } else {
-            // Deep cliff plateau forest floor (tinted per quadrant for tree canopy beds)
-            if (Math.hypot(wx - BARON_PIT.x, wy - BARON_PIT.y) < 1200) {
-              r = 34 + grain * 0.4; g = 24 + grain * 0.3; b = 44 + grain * 0.5;
-            } else if (wy < 4000 && wx < 4000) {
-              r = 22 + grain * 0.3; g = 46 + grain * 0.4; b = 46 + grain * 0.4;
-            } else if (wy < 4000) {
-              r = 44 + grain * 0.4; g = 34 + grain * 0.3; b = 26 + grain * 0.3;
-            } else {
-              r = 24 + grain * 0.3; g = 48 + grain * 0.4; b = 30 + grain * 0.3;
-            }
-          }
+        const patch = noise(wx / 120, wy / 120);
+        const fleck = noise((wx + wy * 0.45) / 17, wy / 9);
+        const grain = 38 * patch + 21 * fleck + 9 * (hash2(wx, wy) - 0.5);
+        const lip = wD + fleck * 0.25;
+        const bank = rD + patch * 0.52 + fleck * 0.21;
+        const base = sampleSDF(this.baseSDF, wx, wy);
+        let r: number, g: number, b: number;
+        if (lip < 0) {
+          // Tilt the rock face towards the light and keep the tree line dark.
+          const nx = sampleSDF(this.wallSDF, wx - 20, wy) - sampleSDF(this.wallSDF, wx + 20, wy);
+          const ny = sampleSDF(this.wallSDF, wx, wy - 20) - sampleSDF(this.wallSDF, wx, wy + 20);
+          const bevel = lip > -0.16 ? 27 : lip > -0.8 ? 6 : -8;
+          const face = (54 + bevel + 22 * (nx + ny) + grain) * clamp(1.85 + lip, 0, 1);
+          r = 16 + face * 0.9; g = 38 + face; b = 42 + face * 0.87;
+        } else if (base < 0) {
+          const blue = wx < WORLD_SIZE / 2;
+          const v = masonry(wx + fleck * 3, wy + fleck * 2, 66);
+          const weather = grain * 0.85 + v + (base > -0.9 ? -18 : 0);
+          r = (blue ? 100 : 113) + weather;
+          g = (blue ? 123 : 101) + weather;
+          b = (blue ? 124 : 100) + weather;
+        } else if (bank < 0.42) {
+          // Shallow jade water over a gravel shelf, deepening to petrol blue.
+          const shore = clamp((bank + 0.22) * 2.1, 0, 1);
+          const shallow = clamp(1 + bank / 2.7, 0, 1);
+          const crest = bank > -0.13 && bank < 0 ? 24 : 0;
+          const ripple = noise((wx - wy) / 42, (wx + wy) / 7) * 21 + grain * 0.52;
+          r = 17 + shallow * 30 + shore * 67 + crest + ripple;
+          g = 77 + shallow * 65 - shore * 14 + crest + ripple;
+          b = 96 + shallow * 47 - shore * 57 + crest + ripple;
         } else {
-          // Walkable ground: River, Base, Lanes, or Jungle corridors
-          if (code === TERRAIN_BLUE_FOUNTAIN) {
-            const fd = Math.hypot(wx - BLUE_FOUNTAIN.x, wy - BLUE_FOUNTAIN.y);
-            const pulse = clamp(1 - fd / 420, 0, 1);
-            r = 68 + pulse * 60;
-            g = 128 + pulse * 86;
-            b = 178 + pulse * 68;
-          } else if (code === TERRAIN_RED_FOUNTAIN) {
-            const fd = Math.hypot(wx - RED_FOUNTAIN.x, wy - RED_FOUNTAIN.y);
-            const pulse = clamp(1 - fd / 420, 0, 1);
-            r = 148 + pulse * 92;
-            g = 62 + pulse * 46;
-            b = 62 + pulse * 30;
-          } else if (code === TERRAIN_BLUE_BASE || (wx < 2900 && wy > 5100 && rD > 1.2 && wD >= 0 && Math.hypot(wx - 900, wy - 7100) < 2050)) {
-            // Sunlit Order pale marble-slate plaza with subtle masonry grid
-            const tile = ((Math.floor(wx / 90) + Math.floor(wy / 90)) % 2 === 0) ? 7 : -5;
-            const seam = (Math.abs((wx % 90) - 45) > 42 || Math.abs((wy % 90) - 45) > 42) ? -14 : 0;
-            r = 86 + tile + seam + grain * 0.35;
-            g = 104 + tile + seam + grain * 0.35;
-            b = 118 + tile + seam + grain * 0.4;
-          } else if (code === TERRAIN_RED_BASE || (wx > 5100 && wy < 2900 && rD > 1.2 && wD >= 0 && Math.hypot(wx - 7100, wy - 900) < 2050)) {
-            // Dark Chaos volcanic basalt plaza
-            const tile = ((Math.floor(wx / 90) + Math.floor(wy / 90)) % 2 === 0) ? 6 : -6;
-            const seam = (Math.abs((wx % 90) - 45) > 42 || Math.abs((wy % 90) - 45) > 42) ? -12 : 0;
-            r = 68 + tile + seam + grain * 0.35;
-            g = 52 + tile + seam + grain * 0.3;
-            b = 58 + tile + seam + grain * 0.3;
-          } else if (rD < 0.6) {
-            // Winding living River & Dragon/Baron Pits
-            if (rD >= 0) {
-              // Sandy wet pebble shoreline
-              r = 108 + grain * 0.6;
-              g = 110 + grain * 0.6;
-              b = 84 + grain * 0.45;
-            } else if (rD > -0.9) {
-              // Shallow turquoise edge
-              const t = clamp(-rD / 0.9, 0, 1);
-              r = 52 * (1 - t) + 28 * t + grain * 0.3;
-              g = 126 * (1 - t) + 96 * t + grain * 0.3;
-              b = 142 * (1 - t) + 132 * t + grain * 0.35;
-            } else {
-              // Deep cerulean river channel
-              r = 21 + grain * 0.3;
-              g = 76 + grain * 0.4;
-              b = 108 + grain * 0.5;
-            }
-          } else {
-            // Walkable Lanes (warm mossy flagstones) vs Jungle Corridors (4 quadrant biomes)
-            const laneD = isNearAnyLane(wx, wy);
-            const laneBlend = clamp(1 - (laneD - 165) / 140, 0, 1);
-
-            // Base jungle floor biome tint
-            let jr = 56, jg = 76, jb = 48;
-            if (wy < 4000 && wx < 4000) { jr = 46; jg = 76; jb = 68; }      // West twilight cyan
-            else if (wy < 4000) { jr = 84; jg = 68; jb = 48; }              // North warm clay
-            else if (wx < 4000) { jr = 68; jg = 86; jb = 48; }              // South sunlit olive
-            else { jr = 46; jg = 80; jb = 50; }                             // East lush emerald
-
-            // Warm sandstone lane surface with subtle paving block modulation
-            const stone = (Math.sin(wx * 0.045) * Math.sin(wy * 0.045)) * 7;
-            const lr = 132 + stone + grain * 0.55;
-            const lg = 122 + stone + grain * 0.5;
-            const lb = 94 + stone + grain * 0.4;
-
-            r = jr * (1 - laneBlend) + lr * laneBlend + grain * 0.45;
-            g = jg * (1 - laneBlend) + lg * laneBlend + grain * 0.45;
-            b = jb * (1 - laneBlend) + lb * laneBlend + grain * 0.35;
-          }
-
-          // Soft ambient-occlusion shadow cast onto ground adjacent to cliff walls
-          if (wD < 1.25) {
-            const ao = 0.62 + 0.38 * clamp(wD / 1.25, 0, 1);
-            r *= ao;
-            g *= ao;
-            b *= ao;
-          }
+          const lane = sampleSDF(this.laneDistances, wx, wy) + patch * 75 + fleck * 29;
+          const path = clamp((248 - lane) / 115, 0, 1);
+          const paving = clamp((147 - lane) / 62 + patch * 1.5, 0, 1);
+          const shade = clamp((4000 - wx) / 800, -1, 1) * clamp((4000 - wy) / 800, -1, 1);
+          const v = grain + paving * masonry(wx + fleck * 8, wy + patch * 16 + fleck * 6, 53);
+          r = 61 - shade * 10 + path * 87 + v;
+          g = 104 - shade * 6 + path * 36 + v;
+          b = 63 + shade * 13 + path * 42 + v * 0.78;
+        }
+        if (lip >= 0) {
+          const ao = 0.48 + 0.52 * clamp(lip / 1.65, 0, 1);
+          r *= ao; g *= ao; b *= ao;
         }
 
         const idx = (j * RASTER_RES + i) * 4;
@@ -358,6 +347,12 @@ export class RiftTileCache {
     ctx.save();
     ctx.translate(-ox, -oy);
 
+    if (this.overview) {
+      ctx.globalAlpha = 0.32;
+      ctx.drawImage(this.overview, 0, 0, WORLD_SIZE, WORLD_SIZE);
+      ctx.globalAlpha = 1;
+    }
+    this.drawGroundDetail(ctx, ox, oy);
     this.drawLandmarks(ctx, ox, oy);
     this.drawForestCanopies(ctx, ox, oy);
 
@@ -385,64 +380,104 @@ export class RiftTileCache {
       ctx.restore();
     }
 
-    // Baron Pit glowing purple Void sigil & crystals
-    if (Math.hypot(ox + 256 - BARON_PIT.x, oy + 256 - BARON_PIT.y) < 720) {
+    for (const p of [BARON_PIT, DRAGON_PIT]) {
+      if (Math.hypot(ox+256-p.x, oy+256-p.y) > 750) continue;
+      const north = p === BARON_PIT;
+      const glow = north ? '#bd86ff' : '#ffbd62';
       ctx.save();
-      const { x, y } = BARON_PIT;
-      const g = ctx.createRadialGradient(x, y, 25, x, y, 270);
-      g.addColorStop(0, 'rgba(32, 12, 52, 0.58)');
-      g.addColorStop(0.65, 'rgba(72, 34, 110, 0.25)');
-      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.translate(p.x, p.y);
+      const g = ctx.createRadialGradient(0,0,10,0,0,285);
+      g.addColorStop(0, north ? '#783ec3a8' : '#0b625d99');
+      g.addColorStop(0.5, north ? '#190e39b5' : '#09292db0');
+      g.addColorStop(1, '#05132300');
       ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(x, y, 270, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = 'rgba(186, 110, 255, 0.72)';
-      ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.arc(x, y, 185, 0, Math.PI * 2); ctx.stroke();
-      for (let i = 0; i < 5; i++) {
-        const a = Math.PI * 0.9 + i * 0.38;
-        ctx.fillStyle = '#9c52ff';
-        ctx.strokeStyle = '#e6caff';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(x + Math.cos(a) * 215, y + Math.sin(a) * 215, 13, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+      ctx.fillRect(-285,-285,570,570);
+      ctx.rotate(north ? Math.PI/4 : -Math.PI*0.75);
+      for (let i = 0; i < 12; i++) {
+        ctx.rotate(Math.PI/6);
+        const length = i%3 === 0 ? 125 : 76;
+        polygon(ctx, glow+'57', 23,0,65,-13,length,0,65,13);
+        polygon(ctx, '#0a293e70', 38,0,65,-8,length-12,0,65,8);
+        if (i >= 4 && i <= 7) continue; // leave the river entrance clear
+        const y = -228 + 13*Math.cos(i*2);
+        polygon(ctx, '#152632', -29,y, -14,y-30, 12,y-27, 27,y, 15,y+24, -9,y+18);
+        polygon(ctx, north ? '#664896' : '#aa623a', -12,y-12, 0,y-30, 12,y-6, 0,y+20);
+        polygon(ctx, glow, 0,y-29, 12,y-6, 0,y+20);
+        polygon(ctx, '#fff6d9', -7,y-8, 0,y-29, 0,y);
       }
       ctx.restore();
     }
 
-    // Dragon Pit sunlit elemental rune amphitheater
-    if (Math.hypot(ox + 256 - DRAGON_PIT.x, oy + 256 - DRAGON_PIT.y) < 720) {
+    // The plaza and fountain use the same local frame on both teams.
+    for (const f of [BLUE_FOUNTAIN, RED_FOUNTAIN]) {
+      const blue = f === BLUE_FOUNTAIN;
+      const sign = blue ? 1 : -1;
+      const brass = blue ? '#c5ae78' : '#c48062';
+      const light = blue ? '#8ceaff' : '#ffab89';
+      const dark = blue ? '#294558' : '#582f3a';
+      const slate = blue ? '#728d90' : '#88716b';
       ctx.save();
-      const { x, y } = DRAGON_PIT;
-      ctx.strokeStyle = 'rgba(240, 182, 86, 0.75)';
-      ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.arc(x, y, 180, 0, Math.PI * 2); ctx.stroke();
-      const elems = ['#ff7043', '#4fc3f7', '#66bb6a', '#bcaaa4'];
-      for (let i = 0; i < 4; i++) {
-        const a = (i * Math.PI) / 2 + Math.PI / 4;
-        ctx.fillStyle = elems[i]!;
-        ctx.beginPath();
-        ctx.arc(x + Math.cos(a) * 180, y + Math.sin(a) * 180, 11, 0, Math.PI * 2);
-        ctx.fill();
+      ctx.translate(f.x, f.y);
+      ctx.scale(sign, sign);
+      if (Math.hypot(ox + 256 - f.x, oy + 256 - f.y) < 2380) {
+        ctx.save();
+        ctx.rotate(-Math.PI / 4);
+        // Carved paths radiate away from the core.
+        for (const a of [-Math.PI/3, 0, Math.PI/3]) {
+          ctx.save();
+          ctx.translate(720, 0);
+          ctx.rotate(a);
+          for (const side of [-1, 1]) {
+            ctx.fillStyle = dark;
+            ctx.fillRect(180, side*123 - 8, 946, 16);
+            ctx.fillStyle = brass;
+            ctx.fillRect(180, side*123 - 3, 946, 5);
+            for (let x = 300; x < 1120; x += 160) {
+              const y = side*123;
+              polygon(ctx, brass, x-24,y,x,y-12,x+24,y,x,y+12);
+              polygon(ctx, dark, x-14,y,x,y-7,x+14,y,x,y+7);
+            }
+          }
+          ctx.restore();
+        }
+        for (const d of [225,185,156]) {
+          ring(ctx,720,0,d,dark,14);
+          ring(ctx,720,0,d,brass,4);
+        }
+        ctx.translate(720, 0);
+        for (let i = 0; i < 16; i++) {
+          ctx.rotate(Math.PI/8);
+          polygon(ctx, dark, 146,0,204,-14,235,0,204,14);
+          polygon(ctx, brass, 162,0,204,-8,225,0,204,8);
+        }
+        ctx.restore();
+      }
+      if (Math.hypot(ox + 256 - f.x, oy + 256 - f.y) < 880) {
+        const glow = ctx.createRadialGradient(0,0,0,0,0,352);
+        glow.addColorStop(0, blue ? '#4ebadd' : '#d36955');
+        glow.addColorStop(0.74, blue ? '#387895' : '#9e534a');
+        glow.addColorStop(1, dark);
+        ctx.fillStyle = glow;
+        ctx.beginPath(); ctx.arc(0,0,352,0,2*Math.PI); ctx.fill();
+        for (const radius of [403,365,320]) {
+          ring(ctx,0,0,radius,dark,47);
+          ring(ctx,0,0,radius,slate,35);
+          ring(ctx,0,0,radius+14,brass,3);
+        }
+        ring(ctx,0,0,286,light,4);
+        ring(ctx,0,0,212,light,2);
+        for (let i=0;i<32;i++) {
+          ctx.rotate(Math.PI/16);
+          polygon(ctx, dark, 294,0,430,-3,430,3);
+          if (i%4 === 0) {
+            polygon(ctx, brass, 235,0,345,-33,407,0,345,33);
+            polygon(ctx, dark, 250,0,345,-27,396,0,345,27);
+            polygon(ctx, light, 295,0,345,-14,377,0,345,14);
+          }
+        }
       }
       ctx.restore();
     }
-
-    // Blue & Red Fountain concentric rune rings
-    const drawFountainRing = (p: Vec2, rim: string, inner: string) => {
-      if (Math.hypot(ox + 256 - p.x, oy + 256 - p.y) > 760) return;
-      ctx.save();
-      ctx.strokeStyle = rim;
-      ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 310, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = inner;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 200, 0, Math.PI * 2); ctx.stroke();
-      ctx.restore();
-    };
-    drawFountainRing(BLUE_FOUNTAIN, 'rgba(232, 200, 122, 0.78)', 'rgba(130, 225, 255, 0.72)');
-    drawFountainRing(RED_FOUNTAIN, 'rgba(255, 118, 96, 0.78)', 'rgba(255, 196, 130, 0.62)');
 
     // Camp clearing runes
     for (const c of JUNGLE_CAMPS) {
@@ -459,33 +494,85 @@ export class RiftTileCache {
     }
   }
 
-  private drawForestCanopies(ctx: CanvasRenderingContext2D, ox: number, oy: number): void {
-    const step = 98;
-    const x0 = Math.floor((ox - 90) / step) * step;
-    const y0 = Math.floor((oy - 90) / step) * step;
+  private drawGroundDetail(ctx: Brush, ox: number, oy: number): void {
+    // Traverse a padded, world-aligned lattice in the same order for every tile.
+    for (let j = Math.floor((oy - 36) / 18); j * 18 < oy + TILE_SIZE + 36; j++) {
+      for (let i = Math.floor((ox - 36) / 18); i * 18 < ox + TILE_SIZE + 36; i++) {
+        const h = hash2(i, j), k = hash2(i + 91, j);
+        const x = (i + h) * 18, y = (j + k) * 18;
+        const wall = sampleSDF(this.wallSDF, x, y);
+        if (wall < 0 || sampleSDF(this.baseSDF, x, y) < 0) continue;
+        const water = sampleSDF(this.waterSDF, x, y);
+        const lane = sampleSDF(this.laneDistances, x, y);
+        if (water < -0.5) {
+          if (k < 0.84) continue;
+          const w = 5 + 13 * h;
+          polygon(ctx, 'rgba(144,230,226,0.19)', x-w,y-1,x+2,y-2,x+w,y+1,x,y+1);
+        } else if (water < 0.58 || wall < 0.47 || lane < 155) {
+          if (h < 0.45 || (lane < 155 && k < 0.83)) continue;
+          const w = 2 + k * 7;
+          polygon(ctx, '#20332d66', x-w,y+1,x,y-w*0.5,x+w,y,x+w*0.6,y+4,x-w*0.7,y+4);
+          polygon(ctx, '#c0be9777', x-w,y,x,y-w*0.65,x+w,y-1,x,y+1);
+        } else if (noise(x / 71, y / 65) > 0.06 && h > 0.29) {
+          const size = 3 + k * 10;
+          polygon(ctx, '#173f3694', x-7,y-size,x,y-4,x+4,y-size*1.3,x+3,y-5,x+10,y-9,x+2,y+3,x-2,y+2);
+          polygon(ctx, '#b5d35b69', x-3,y,x-8,y-size,x-2,y-5,x+4,y-size-2,x,y);
+          if (h > 0.88) {
+            ctx.fillStyle = k < 0.5 ? '#e8c368' : '#98cbed';
+            ctx.fillRect(x-3, y-10, 4, 3); ctx.fillRect(x+4, y-6, 3, 3);
+          }
+        }
+      }
+    }
+  }
 
-    for (let y = y0; y <= oy + TILE_SIZE + 90; y += step) {
-      for (let x = x0; x <= ox + TILE_SIZE + 90; x += step) {
-        const h1 = hash2(x, y);
-        const h2 = hash2(x + 17, y + 43);
-        const wx = x + (h1 - 0.5) * 46;
-        const wy = y + (h2 - 0.5) * 46;
-        if (wx < 0 || wy < 0 || wx > WORLD_SIZE || wy > WORLD_SIZE) continue;
-
-        const wD = sampleSDF(this.wallSDF, wx, wy);
-        if (wD > -1.35) continue; // Only place forest trees cleanly inside rock cliff plateaus!
-
-        const rad = 36 + h1 * 24;
-        const [dark, mid, top] = getTreePalette(wx, wy);
-
-        ctx.fillStyle = 'rgba(6, 10, 8, 0.36)';
-        ctx.beginPath(); ctx.arc(wx + 7, wy + 9, rad, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = dark;
-        ctx.beginPath(); ctx.arc(wx, wy, rad, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = mid;
-        ctx.beginPath(); ctx.arc(wx - rad * 0.14, wy - rad * 0.14, rad * 0.8, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = top;
-        ctx.beginPath(); ctx.arc(wx - rad * 0.28, wy - rad * 0.28, rad * 0.45, 0, Math.PI * 2); ctx.fill();
+  private drawForestCanopies(ctx: Brush, ox: number, oy: number): void {
+    // Stone outcrops define the collision boundary even on thin walls.
+    for (let j = Math.floor((oy - 70) / 39); j * 39 < oy + TILE_SIZE + 70; j++) {
+      for (let i = Math.floor((ox - 70) / 39); i * 39 < ox + TILE_SIZE + 70; i++) {
+        const h = hash2(i, j), k = hash2(i + 47, j);
+        const x = (i + h * 0.75) * 39, y = (j + k * 0.75) * 39;
+        const depth = -sampleSDF(this.wallSDF, x, y);
+        if (depth < 0.4 || depth > 2.05) continue;
+        const w = Math.min(depth * 44, 19 + 19 * k);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(w / 30, 0.72 + h * 0.42);
+        polygon(ctx, '#192d31', -31,5,-20,-23,9,-29,27,-18,32,7,18,25,-17,23);
+        polygon(ctx, '#394f51', -29,6,-19,-19,10,-27,26,-15,17,19,-11,21);
+        polygon(ctx, h > 0.5 ? '#637773' : '#566c69', -30,2,-18,-21,9,-27,24,-15,6,0,-9,6);
+        polygon(ctx, '#849084', -30,2,-18,-21,9,-27,-12,-17);
+        polygon(ctx, '#253e45', 6,0,24,-15,30,6,16,21);
+        if (k > 0.3) polygon(ctx, '#557346', -26,-8,-13,-24,7,-29,21,-19,3,-18,-2,-11,-10,-15);
+        ctx.restore();
+      }
+    }
+    // Layered evergreen boughs. Paint back to front with fixed world-space seeds.
+    for (let j = Math.floor((oy - 145) / 56); j * 56 < oy + TILE_SIZE + 145; j++) {
+      for (let i = Math.floor((ox - 115) / 68); i * 68 < ox + TILE_SIZE + 115; i++) {
+        const h = hash2(i, j), k = hash2(i, j + 43);
+        const x = (i + h * 0.85) * 68, y = (j + k * 0.8) * 56;
+        const depth = -sampleSDF(this.wallSDF, x, y);
+        if (depth < 1.05 || x < 0 || y < 0 || x > WORLD_SIZE || y > WORLD_SIZE) continue;
+        const violet = Math.hypot(x - BARON_PIT.x, y - BARON_PIT.y) < 650;
+        const pine = h > 0.48;
+        const scale = Math.min(depth * 0.47, 0.7 + 0.68 * k);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(scale, scale);
+        ctx.fillStyle = '#08191dd4';
+        ctx.beginPath(); ctx.ellipse(9, 11, 47, 35, 0, 0, 2*Math.PI); ctx.fill();
+        for (let layer = 0; layer < 3; layer++) {
+          ctx.save();
+          ctx.translate(-layer*2, -layer*21);
+          ctx.scale(1-layer*0.21, 1-layer*0.11);
+          polygon(ctx, violet ? '#211f39' : '#0c3030', 0,-55,-33,-5,-22,-9,-50,17,-29,15,-32,26,-11,23,3,35,11,25,39,29,32,16,50,18,26,-11,32,-7);
+          polygon(ctx, violet ? '#403457' : pine ? '#18504b' : '#20533d', 0,-54,-32,-6,-20,-11,-47,14,-18,7,-28,19,-5,13,3,26,6,11,33,19,21,5,44,13,17,-17);
+          polygon(ctx, violet ? '#665379' : pine ? '#347664' : '#438055', 0,-54,-30,-8,-13,-17,-43,11,-13,0,-17,9,0,0,11,9,4,-13,21,-3);
+          polygon(ctx, violet ? '#86719a' : pine ? '#629981' : '#80a85e', -2,-50,-23,-17,-10,-24,-18,-9,-5,-18);
+          ctx.restore();
+        }
+        ctx.restore();
       }
     }
   }

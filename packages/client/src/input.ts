@@ -1,6 +1,7 @@
 import {
   dist,
   type AbilityKey,
+  type PingKind,
   type PlayerCommand,
   type RiftSnapshot,
   type Team
@@ -14,6 +15,16 @@ export interface GroundMarker {
   at: number;
 }
 
+export interface PingWheelState {
+  active: boolean;
+  source: 'mouse' | 'key';
+  screenX: number;
+  screenY: number;
+  worldX: number;
+  worldY: number;
+  selected: PingKind;
+}
+
 export class InputController {
   public castMode: 'quick' | 'indicator' = 'quick';
   public indicatorAbility: AbilityKey | null = null;
@@ -25,6 +36,7 @@ export class InputController {
   public mouseWorldX = 4000;
   public mouseWorldY = 4000;
   public markers: GroundMarker[] = [];
+  public pingWheel: PingWheelState | null = null;
 
   private canvas: HTMLCanvasElement;
   private camera: Camera;
@@ -40,7 +52,14 @@ export class InputController {
   private bCtx = (e: MouseEvent) => e.preventDefault();
   private bMove = (e: MouseEvent) => this.onMouseMove(e);
   private bDown = (e: MouseEvent) => this.onMouseDown(e);
-  private bUp = (e: MouseEvent) => { if (e.button === 0) this.minimapDragging = false; };
+  private bUp = (e: MouseEvent) => {
+    if (e.button === 0) {
+      this.minimapDragging = false;
+      if (this.pingWheel?.active && this.pingWheel.source === 'mouse') {
+        this.commitPingWheel();
+      }
+    }
+  };
   private bKeyDown = (e: KeyboardEvent) => this.onKeyDown(e);
   private bKeyUp = (e: KeyboardEvent) => this.onKeyUp(e);
   private bBlur = () => {
@@ -49,6 +68,7 @@ export class InputController {
     this.spaceHeld = false;
     this.tabHeld = false;
     this.minimapDragging = false;
+    this.pingWheel = null;
   };
 
   constructor(
@@ -88,7 +108,7 @@ export class InputController {
   }
 
   public updateCamera(dtSec: number, playerPos?: { x: number; y: number }): void {
-    if (!this.active) return;
+    if (!this.active || this.minimapDragging) return;
     if ((this.spaceHeld || this.camera.locked) && playerPos) {
       this.camera.centerOn(playerPos.x, playerPos.y);
       return;
@@ -125,9 +145,48 @@ export class InputController {
     return null;
   }
 
+  private openPingWheel(source: 'mouse' | 'key', clientX: number, clientY: number, defaultKind: PingKind): void {
+    const mw = this.camera.screenToMinimapWorld(this.canvas, clientX, clientY);
+    const pt = mw ?? this.camera.screenToWorld(this.canvas, clientX, clientY);
+    const rect = this.canvas.getBoundingClientRect();
+    this.pingWheel = {
+      active: true,
+      source,
+      screenX: clientX - rect.left,
+      screenY: clientY - rect.top,
+      worldX: pt.x,
+      worldY: pt.y,
+      selected: defaultKind
+    };
+  }
+
+  private updatePingWheel(clientX: number, clientY: number): void {
+    if (!this.pingWheel?.active) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const dx = (clientX - rect.left) - this.pingWheel.screenX;
+    const dy = (clientY - rect.top) - this.pingWheel.screenY;
+    if (Math.hypot(dx, dy) < 24) return;
+    const ang = Math.atan2(dy, dx);
+    if (ang >= -Math.PI * 0.75 && ang < -Math.PI * 0.25) this.pingWheel.selected = 'danger';
+    else if (ang >= -Math.PI * 0.25 && ang < Math.PI * 0.25) this.pingWheel.selected = 'omw';
+    else if (ang >= Math.PI * 0.25 && ang < Math.PI * 0.75) this.pingWheel.selected = 'assist';
+    else this.pingWheel.selected = 'missing';
+  }
+
+  private commitPingWheel(): void {
+    if (!this.pingWheel?.active) return;
+    const { selected, worldX, worldY } = this.pingWheel;
+    this.pingWheel = null;
+    this.emit('ping', { pingKind: selected, x: worldX, y: worldY });
+  }
+
   private onMouseMove(e: MouseEvent): void {
     this.mouseClientX = e.clientX;
     this.mouseClientY = e.clientY;
+    if (this.pingWheel?.active) {
+      this.updatePingWheel(e.clientX, e.clientY);
+      return;
+    }
     const w = this.camera.screenToWorld(this.canvas, e.clientX, e.clientY);
     this.mouseWorldX = w.x;
     this.mouseWorldY = w.y;
@@ -139,12 +198,12 @@ export class InputController {
 
   private onMouseDown(e: MouseEvent): void {
     if (!this.active) return;
+    this.mouseClientX = e.clientX;
+    this.mouseClientY = e.clientY;
 
-    // Smart ping with Alt+Left Click
+    // 4-way Smart Ping Radial Wheel with Alt+Left Click (drag or tap)
     if (e.button === 0 && e.altKey) {
-      const mw = this.camera.screenToMinimapWorld(this.canvas, e.clientX, e.clientY);
-      const pt = mw ?? this.camera.screenToWorld(this.canvas, e.clientX, e.clientY);
-      this.emit('ping', { pingKind: 'assist', x: pt.x, y: pt.y });
+      this.openPingWheel('mouse', e.clientX, e.clientY, 'assist');
       return;
     }
 
@@ -205,6 +264,12 @@ export class InputController {
     }
     if (e.repeat) return;
 
+    // The world under a stationary cursor changes when panning or following.
+    const cursor = this.camera.screenToMinimapWorld(this.canvas, this.mouseClientX, this.mouseClientY)
+      ?? this.camera.screenToWorld(this.canvas, this.mouseClientX, this.mouseClientY);
+    this.mouseWorldX = cursor.x;
+    this.mouseWorldY = cursor.y;
+
     // Ctrl + Q/W/E/R level up
     if (e.ctrlKey && (k === 'q' || k === 'w' || k === 'e' || k === 'r')) {
       e.preventDefault();
@@ -219,8 +284,8 @@ export class InputController {
     if (k === '4') { this.emit('ward', { x: this.mouseWorldX, y: this.mouseWorldY }); return; }
     if (k === 's') { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
     if (k === 'a') { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
-    if (k === 'g') { this.emit('ping', { pingKind: 'danger', x: this.mouseWorldX, y: this.mouseWorldY }); return; }
-    if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; return; }
+    if (k === 'g') { this.openPingWheel('key', this.mouseClientX, this.mouseClientY, 'danger'); return; }
+    if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; this.pingWheel = null; return; }
 
     if (k === 'd' || k === 'f') {
       const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
@@ -243,6 +308,9 @@ export class InputController {
     const k = e.key.toLowerCase();
     if (k === ' ') this.spaceHeld = false;
     if (k === 'tab') this.tabHeld = false;
+    if (k === 'g' && this.pingWheel?.active && this.pingWheel.source === 'key') {
+      this.commitPingWheel();
+    }
   }
 
   public dispose(): void {

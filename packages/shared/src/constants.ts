@@ -29,11 +29,12 @@ export type Team = 'blue' | 'red';
 export type Role = 'top' | 'jungle' | 'mid' | 'adc' | 'support';
 export type Lane = 'top' | 'mid' | 'bot';
 export type ChampionId = 'garen' | 'lee_sin' | 'ahri' | 'ezreal' | 'lux';
-export type SummonerSpellId = 'flash' | 'ignite' | 'smite';
+export type SummonerSpellId = 'flash' | 'ignite' | 'heal' | 'exhaust' | 'smite' | 'ghost';
 export type SlotId = number; // 0..4 Blue, 5..9 Red
 
 export const ALL_CHAMPIONS: readonly ChampionId[] = ['garen', 'lee_sin', 'ahri', 'ezreal', 'lux'];
 export const ALL_ROLES: readonly Role[] = ['top', 'jungle', 'mid', 'adc', 'support'];
+export const ALL_SUMMONER_SPELLS: readonly SummonerSpellId[] = ['flash', 'ignite', 'heal', 'exhaust', 'smite', 'ghost'];
 
 export const ROLE_BY_CHAMPION: Readonly<Record<ChampionId, Role>> = {
   garen: 'top',
@@ -165,7 +166,10 @@ export const CAMP_RESPAWN_TICKS = 75 * TICK_RATE;
 export const SUMMONER_SPELLS = {
   flash: { id: 'flash' as const, name: 'Flash', range: 360, cooldownTicks: 150 * TICK_RATE },
   ignite: { id: 'ignite' as const, name: 'Ignite', range: 520, cooldownTicks: 110 * TICK_RATE, durationTicks: 150 },
-  smite: { id: 'smite' as const, name: 'Smite', range: 480, cooldownTicks: 45 * TICK_RATE, damage: 600 }
+  heal: { id: 'heal' as const, name: 'Heal', range: 650, cooldownTicks: 135 * TICK_RATE, msTicks: 45 },
+  exhaust: { id: 'exhaust' as const, name: 'Exhaust', range: 560, cooldownTicks: 120 * TICK_RATE, durationTicks: 90 },
+  smite: { id: 'smite' as const, name: 'Smite', range: 480, cooldownTicks: 45 * TICK_RATE, damage: 600 },
+  ghost: { id: 'ghost' as const, name: 'Ghost', range: 0, cooldownTicks: 120 * TICK_RATE, durationTicks: 240 }
 };
 
 export const HERO_RADIUS = 30;

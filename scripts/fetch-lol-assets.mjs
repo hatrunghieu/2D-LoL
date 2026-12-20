@@ -16,7 +16,10 @@ const CHAMPIONS = [
 const SUMMONERS = [
   { id: 'flash', file: 'SummonerFlash.png' },
   { id: 'ignite', file: 'SummonerDot.png' },
-  { id: 'smite', file: 'SummonerSmite.png' }
+  { id: 'heal', file: 'SummonerHeal.png' },
+  { id: 'exhaust', file: 'SummonerExhaust.png' },
+  { id: 'smite', file: 'SummonerSmite.png' },
+  { id: 'ghost', file: 'SummonerHaste.png' }
 ];
 
 const ITEMS = {

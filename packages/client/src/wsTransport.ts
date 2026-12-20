@@ -6,6 +6,7 @@ import type {
   RoomStateInfo,
   S2CMessage,
   SlotId,
+  SummonerSpellId,
   Team
 } from '@glasswake/shared';
 import type { IGameTransport, PlayerStatusMsg, TransportMeta } from './transport.js';
@@ -144,12 +145,44 @@ export class WebSocketRiftTransport implements IGameTransport {
     return { x: e.px + (e.cx - e.px) * t, y: e.py + (e.cy - e.py) * t };
   }
 
-  public createRoom(team: Team, champion: ChampionId, playerName: string): void {
-    this.connect(() => this.sendRaw({ type: 'create_room', team, champion, playerName }));
+  public createRoom(
+    team: Team,
+    champion: ChampionId,
+    playerName: string,
+    spellD?: SummonerSpellId,
+    spellF?: SummonerSpellId
+  ): void {
+    this.connect(() => this.sendRaw({ type: 'create_room', team, champion, playerName, spellD, spellF }));
   }
 
-  public joinRoom(roomCode: string, team: Team, champion: ChampionId, playerName: string): void {
-    this.connect(() => this.sendRaw({ type: 'join_room', roomCode: roomCode.trim().toUpperCase(), team, champion, playerName }));
+  public joinRoom(
+    roomCode: string,
+    team: Team,
+    champion: ChampionId,
+    playerName: string,
+    spellD?: SummonerSpellId,
+    spellF?: SummonerSpellId
+  ): void {
+    this.connect(() =>
+      this.sendRaw({
+        type: 'join_room',
+        roomCode: roomCode.trim().toUpperCase(),
+        team,
+        champion,
+        playerName,
+        spellD,
+        spellF
+      })
+    );
+  }
+
+  public updateSlot(patch: {
+    team?: Team;
+    champion?: ChampionId;
+    spellD?: SummonerSpellId;
+    spellF?: SummonerSpellId;
+  }): void {
+    this.sendRaw({ type: 'update_slot', ...patch });
   }
 
   public startMatch(): void {

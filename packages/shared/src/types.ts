@@ -24,7 +24,13 @@ export type CommandIntent =
   | 'level_up'
   | 'buy_item'
   | 'sell_item'
-  | 'ping';
+  | 'ping'
+  | 'practice_gold'
+  | 'practice_level'
+  | 'practice_refresh'
+  | 'practice_dummy'
+  | 'practice_toggle_minions'
+  | 'practice_teleport';
 
 export interface PlayerCommand {
   slot: SlotId;
@@ -171,6 +177,9 @@ export interface ChampionEntity {
   igniteTicks: number;
   igniteSourceId: number | null;
   igniteDps: number;
+  healMsTicks: number;
+  exhaustTicks: number;
+  ghostTicks: number;
   armorShredPct: number;
   armorShredTicks: number;
   // Champion-specific mechanics
@@ -368,6 +377,9 @@ export type VfxEventKind =
   | 'lux_p_pop'
   | 'flash_blink'
   | 'ignite_cast'
+  | 'heal_burst'
+  | 'exhaust_cast'
+  | 'ghost_cast'
   | 'smite_bolt'
   | 'melee_slash'
   | 'level_up';
@@ -424,7 +436,7 @@ export type SimEvent =
       champId: number;
       champion: ChampionId;
       team: Team;
-      ability: AbilityKey | 'flash' | 'ignite' | 'smite' | 'ward';
+      ability: AbilityKey | 'flash' | 'ignite' | 'heal' | 'exhaust' | 'smite' | 'ghost' | 'ward';
       x: number;
       y: number;
       dirX?: number;
@@ -535,6 +547,8 @@ export interface ChampionView {
   garenQActive: boolean;
   garenWActive: boolean;
   ignited: boolean;
+  exhausted: boolean;
+  ghosting: boolean;
   markedByLeeQ: boolean;
   markedByEzrealW: boolean;
   markedByLuxP: boolean;
@@ -543,6 +557,7 @@ export interface ChampionView {
 
 export interface MinionView {
   id: number;
+  lane: Lane;
   minionKind: MinionKind;
   team: Team;
   x: number;
@@ -638,4 +653,6 @@ export interface RiftSnapshot {
   visionSources: VisionSource[];
   events: SimEvent[];
   resetInterpolation?: boolean;
+  practiceMode?: boolean;
+  wavesEnabled?: boolean;
 }

@@ -1,16 +1,19 @@
 import {
   ALL_CHAMPIONS,
+  ALL_SUMMONER_SPELLS,
   CHAMPION_SPECS,
   FOUNTAIN_SHOP_RADIUS,
   getTeamFountain,
   ITEM_BY_ID,
   ITEMS,
   RECOMMENDED_ITEMS,
+  SUMMONER_SPELLS,
   TICK_RATE,
   type AbilityKey,
   type ChampionId,
   type RiftSnapshot,
   type RoomStateInfo,
+  type SummonerSpellId,
   type Team
 } from '@glasswake/shared';
 import { AssetCache, champAvatarUrl, itemIconUrl, skillIconUrl, summonerIconUrl } from './assets.js';
@@ -35,9 +38,11 @@ const audio = new AudioEngine();
 let hudChampLoaded: ChampionId | null = null;
 let hudSpellsLoaded = '';
 
-let mode: 'solo' | 'mp' = 'solo';
+let mode: 'solo' | 'practice' | 'mp' = 'solo';
 let selectedTeam: Team = 'blue';
 let selectedChamp: ChampionId = 'ahri';
+let selectedSpellD: SummonerSpellId = CHAMPION_SPECS.ahri.defaultD;
+let selectedSpellF: SummonerSpellId = CHAMPION_SPECS.ahri.defaultF;
 let shopOpen = false;
 let shopCat = 'rec';
 let transport: IGameTransport | null = null;
@@ -91,6 +96,9 @@ function buildChampGrid(): void {
     `;
     btn.addEventListener('click', () => {
       selectedChamp = cid;
+      selectedSpellD = spec.defaultD;
+      selectedSpellF = spec.defaultF;
+      renderSpellPickers();
       grid.querySelectorAll('.champ-card').forEach((el) => el.classList.remove('active'));
       btn.classList.add('active');
     });
@@ -98,6 +106,43 @@ function buildChampGrid(): void {
   }
 }
 buildChampGrid();
+
+function renderSpellPickers(): void {
+  const renderRow = (elId: string, active: SummonerSpellId, isD: boolean) => {
+    const row = $(elId);
+    row.innerHTML = '';
+    for (const sp of ALL_SUMMONER_SPELLS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `spell-pick-btn${sp === active ? ' active' : ''}`;
+      btn.title = SUMMONER_SPELLS[sp].name;
+      btn.innerHTML = `<img src="${summonerIconUrl(sp)}" alt="${SUMMONER_SPELLS[sp].name}" />`;
+      btn.addEventListener('click', () => {
+        if (isD) {
+          if (selectedSpellF === sp) selectedSpellF = selectedSpellD;
+          selectedSpellD = sp;
+        } else {
+          if (selectedSpellD === sp) selectedSpellD = selectedSpellF;
+          selectedSpellF = sp;
+        }
+        renderSpellPickers();
+      });
+      row.appendChild(btn);
+    }
+  };
+  renderRow('spell-d-picker', selectedSpellD, true);
+  renderRow('spell-f-picker', selectedSpellF, false);
+}
+renderSpellPickers();
+
+function populateLobbySelects(): void {
+  const cSel = $<HTMLSelectElement>('lobby-champ-select');
+  cSel.innerHTML = ALL_CHAMPIONS.map((c) => `<option value="${c}">${CHAMPION_SPECS[c].name}</option>`).join('');
+  const spOpts = ALL_SUMMONER_SPELLS.map((sp) => `<option value="${sp}">${SUMMONER_SPELLS[sp].name}</option>`).join('');
+  $<HTMLSelectElement>('lobby-d-select').innerHTML = spOpts;
+  $<HTMLSelectElement>('lobby-f-select').innerHTML = spOpts;
+}
+populateLobbySelects();
 
 function formatClock(ticks: number): string {
   const s = Math.floor(ticks / TICK_RATE);
@@ -202,7 +247,7 @@ function wireTransport(t: IGameTransport): void {
     $('status-banner').classList.add('hidden');
     input.setActive(!reconnectDialog.open);
     const f = getTeamFountain(meta.team);
-    camera.centerOn(f.x + (meta.team === 'blue' ? 400 : -400), f.y + (meta.team === 'blue' ? -400 : 400));
+    camera.centerOn(f.x, f.y);
   };
 
   t.onSnapshot = (snap) => {
@@ -236,7 +281,7 @@ function wireTransport(t: IGameTransport): void {
         showAnnouncer(`${ev.team.toUpperCase()} ${label} SLAIN!`);
         pushKillFeed(`${ev.team.toUpperCase()} took ${label}`);
       } else if (ev.type === 'ping') {
-        audio.playPing();
+        audio.playPing(ev.pingKind);
       } else if (ev.type === 'turret_aggro' && ev.targetId === me?.id) {
         audio.playAggro();
       }
@@ -290,6 +335,10 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   $('hud-red-drake').textContent = `R Drk: ${snap.redDragons}`;
   const baron = $('hud-baron-badge');
   baron.classList.toggle('hidden', snap.blueBaronTicks <= 0 && snap.redBaronTicks <= 0);
+  $('practice-panel').classList.toggle('hidden', !snap.practiceMode);
+  if (snap.practiceMode) {
+    $('prac-minions-btn').textContent = `Minions: ${snap.wavesEnabled ? 'ON' : 'OFF'}`;
+  }
   if (announcerUntil > 0 && performance.now() > announcerUntil) {
     $('announcer').classList.add('hidden');
     announcerUntil = 0;
@@ -418,6 +467,14 @@ function renderLobby(room: RoomStateInfo): void {
   $('setup-panel').classList.add('hidden');
   $('lobby-panel').classList.remove('hidden');
   $('lobby-code').textContent = room.roomCode;
+  const mySlot = transport?.getMeta().slot;
+  const me = mySlot !== undefined ? room.slots[mySlot] : undefined;
+  if (me) {
+    $<HTMLSelectElement>('lobby-team-select').value = me.team;
+    $<HTMLSelectElement>('lobby-champ-select').value = me.champion;
+    $<HTMLSelectElement>('lobby-d-select').value = me.spellD;
+    $<HTMLSelectElement>('lobby-f-select').value = me.spellF;
+  }
   const blueEl = $('lobby-blue');
   const redEl = $('lobby-red');
   blueEl.innerHTML = '';
@@ -425,7 +482,9 @@ function renderLobby(room: RoomStateInfo): void {
   for (const s of room.slots) {
     const row = document.createElement('div');
     row.className = 'lobby-slot';
-    row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(s.champion)}" alt="" /><span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span></span><span style="color:#93a7b8;"></span>`;
+    const dImg = `<img class="mini-avatar" style="width:16px;height:16px;border-radius:3px;" src="${summonerIconUrl(s.spellD)}" title="${SUMMONER_SPELLS[s.spellD].name}" />`;
+    const fImg = `<img class="mini-avatar" style="width:16px;height:16px;border-radius:3px;" src="${summonerIconUrl(s.spellF)}" title="${SUMMONER_SPELLS[s.spellF].name}" />`;
+    row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(s.champion)}" alt="" /><span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span> ${dImg}${fImg}</span><span style="color:#93a7b8;"></span>`;
     row.lastElementChild!.textContent = s.isBot ? 'Bot' : s.playerName;
     (s.team === 'blue' ? blueEl : redEl).appendChild(row);
   }
@@ -453,8 +512,9 @@ document.querySelectorAll('#mode-select .seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('#mode-select .seg-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    mode = (btn as HTMLElement).dataset.mode as 'solo' | 'mp';
-    $('solo-actions').classList.toggle('hidden', mode !== 'solo');
+    mode = (btn as HTMLElement).dataset.mode as 'solo' | 'practice' | 'mp';
+    $('solo-actions').classList.toggle('hidden', mode === 'mp');
+    $('play-solo-btn').textContent = mode === 'practice' ? 'LAUNCH PRACTICE TOOL' : 'PLAY 5V5 MATCH';
     $('mp-actions').classList.toggle('hidden', mode !== 'mp');
     $('mp-name-wrap').classList.toggle('hidden', mode !== 'mp');
   });
@@ -480,7 +540,14 @@ $('hud-lock-btn').addEventListener('click', () => { camera.locked = !camera.lock
 $('hud-mute-btn').addEventListener('click', () => { audio.muted = !audio.muted; $('hud-mute-btn').textContent = audio.muted ? 'Muted' : 'SFX'; });
 
 $('play-solo-btn').addEventListener('click', () => {
-  const local = new LocalRiftTransport(selectedTeam, selectedChamp, Date.now() & 0xfffffff);
+  const local = new LocalRiftTransport(
+    selectedTeam,
+    selectedChamp,
+    Date.now() & 0xfffffff,
+    selectedSpellD,
+    selectedSpellF,
+    mode === 'practice'
+  );
   wireTransport(local);
   local.start();
 });
@@ -489,7 +556,7 @@ $('create-room-btn').addEventListener('click', () => {
   const name = ($<HTMLInputElement>('player-name-input')).value.trim() || 'Summoner';
   const ws = new WebSocketRiftTransport();
   wireTransport(ws);
-  ws.createRoom(selectedTeam, selectedChamp, name);
+  ws.createRoom(selectedTeam, selectedChamp, name, selectedSpellD, selectedSpellF);
 });
 
 $('join-room-btn').addEventListener('click', () => {
@@ -498,8 +565,38 @@ $('join-room-btn').addEventListener('click', () => {
   if (!code) { $('menu-error').textContent = 'Enter room code'; $('menu-error').classList.remove('hidden'); return; }
   const ws = new WebSocketRiftTransport();
   wireTransport(ws);
-  ws.joinRoom(code, selectedTeam, selectedChamp, name);
+  ws.joinRoom(code, selectedTeam, selectedChamp, name, selectedSpellD, selectedSpellF);
 });
+
+// Live Lobby Slot Updates
+$<HTMLSelectElement>('lobby-team-select').addEventListener('change', (e) => {
+  if (transport instanceof WebSocketRiftTransport) transport.updateSlot({ team: (e.target as HTMLSelectElement).value as Team });
+});
+$<HTMLSelectElement>('lobby-champ-select').addEventListener('change', (e) => {
+  if (transport instanceof WebSocketRiftTransport) transport.updateSlot({ champion: (e.target as HTMLSelectElement).value as ChampionId });
+});
+$<HTMLSelectElement>('lobby-d-select').addEventListener('change', (e) => {
+  if (transport instanceof WebSocketRiftTransport) transport.updateSlot({ spellD: (e.target as HTMLSelectElement).value as SummonerSpellId });
+});
+$<HTMLSelectElement>('lobby-f-select').addEventListener('change', (e) => {
+  if (transport instanceof WebSocketRiftTransport) transport.updateSlot({ spellF: (e.target as HTMLSelectElement).value as SummonerSpellId });
+});
+
+// Practice Tool Controls
+$('prac-collapse-btn').addEventListener('click', () => {
+  const body = $('practice-body');
+  const hidden = body.classList.toggle('hidden');
+  $('prac-collapse-btn').textContent = hidden ? '+' : '–';
+});
+$('prac-gold-btn').addEventListener('click', () => input.emit('practice_gold'));
+$('prac-level-btn').addEventListener('click', () => input.emit('practice_level'));
+$('prac-refresh-btn').addEventListener('click', () => input.emit('practice_refresh'));
+$('prac-dummy-btn').addEventListener('click', () => {
+  const me = latestSnap?.champions.find((c) => c.slot === transport?.getMeta().slot);
+  if (me) input.emit('practice_dummy', { x: me.x + me.facingX * 260, y: me.y + me.facingY * 260 });
+});
+$('prac-minions-btn').addEventListener('click', () => input.emit('practice_toggle_minions'));
+$('prac-mid-btn').addEventListener('click', () => input.emit('practice_teleport', { x: 4000, y: 4000 }));
 
 $('copy-code-btn').addEventListener('click', () => { void navigator.clipboard?.writeText($('lobby-code').textContent ?? ''); });
 $('start-mp-btn').addEventListener('click', () => { if (transport instanceof WebSocketRiftTransport) transport.startMatch(); });

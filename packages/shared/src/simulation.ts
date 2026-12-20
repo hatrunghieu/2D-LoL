@@ -53,6 +53,7 @@ import {
   type Lane,
   type Role,
   type SlotId,
+  type SummonerSpellId,
   type Team
 } from './constants.js';
 import {
@@ -124,7 +125,9 @@ function emptyCC(): CCState {
 export function createDefault5v5Slots(
   playerTeam: Team = 'blue',
   playerChamp: ChampionId = 'ahri',
-  humanSlot: SlotId | null = 0
+  humanSlot: SlotId | null = 0,
+  spellD?: SummonerSpellId,
+  spellF?: SummonerSpellId
 ): SlotConfig[] {
   const roles: Role[] = ['top', 'jungle', 'mid', 'adc', 'support'];
   const slots: SlotConfig[] = [];
@@ -132,16 +135,20 @@ export function createDefault5v5Slots(
     for (let i = 0; i < roles.length; i++) {
       const role = roles[i]!;
       const slotId = (team === 'blue' ? 0 : 5) + i;
+      const isHuman = humanSlot !== null && slotId === humanSlot;
       const champion = team === playerTeam && role === ROLE_BY_CHAMPION[playerChamp] ? playerChamp : CHAMPION_BY_ROLE[role];
       const spec = CHAMPION_SPECS[champion];
+      let d: SummonerSpellId = isHuman && spellD ? spellD : spec.defaultD;
+      let f: SummonerSpellId = isHuman && spellF ? spellF : spec.defaultF;
+      if (d === f) f = d === 'flash' ? 'ignite' : 'flash';
       slots.push({
         team,
         role,
         champion,
-        isBot: humanSlot === null || slotId !== humanSlot,
-        spellD: spec.defaultD,
-        spellF: spec.defaultF,
-        playerName: humanSlot !== null && slotId === humanSlot ? 'Player' : `${spec.name} Bot`
+        isBot: !isHuman,
+        spellD: d,
+        spellF: f,
+        playerName: isHuman ? 'Player' : `${spec.name} Bot`
       });
     }
   }
@@ -154,6 +161,7 @@ export interface RiftSimOptions {
   disableBots?: boolean;
   disableWaves?: boolean;
   disableJungle?: boolean;
+  practiceMode?: boolean;
 }
 
 export class RiftSimulation {
@@ -184,6 +192,7 @@ export class RiftSimulation {
   public lastSeq: Record<number, number> = {};
   public lastTickEvents: SimEvent[] = [];
   public bots: Map<SlotId, RiftBotAI> = new Map();
+  public readonly practiceMode: boolean;
 
   private nextId = 1;
   private pendingCommands: ScheduledCommand[] = [];
@@ -199,6 +208,7 @@ export class RiftSimulation {
     this.disableBots = opts.disableBots ?? false;
     this.disableWaves = opts.disableWaves ?? false;
     this.disableJungle = opts.disableJungle ?? false;
+    this.practiceMode = opts.practiceMode ?? false;
 
     for (let i = 0; i < this.slots.length; i++) this.lastSeq[i] = -1;
     this.initWorld();
@@ -360,6 +370,9 @@ export class RiftSimulation {
         igniteTicks: 0,
         igniteSourceId: null,
         igniteDps: 0,
+        healMsTicks: 0,
+        exhaustTicks: 0,
+        ghostTicks: 0,
         armorShredPct: 0,
         armorShredTicks: 0,
         garenQBuffTicks: 0,
@@ -602,7 +615,7 @@ export class RiftSimulation {
         if (!ch.isBot) continue;
         const bot = this.bots.get(ch.slot);
         if (!bot) continue;
-        if ((this.tick + ch.slot) % 10 === 0) {
+        if (bot.shouldThink(this.tick)) {
           const snap = this.getTeamSnapshot(ch.team, false);
           const cmds = bot.decide(snap, this.tick);
           for (const c of cmds) this.pendingCommands.push({ ...c, tick: this.tick });
@@ -753,6 +766,9 @@ export class RiftSimulation {
           this.applyDamage(ch.igniteSourceId, src?.team ?? oppositeTeam(ch.team), ch, ch.igniteDps, 'true', false, false, events);
         }
       }
+      if (ch.healMsTicks > 0) ch.healMsTicks--;
+      if (ch.exhaustTicks > 0) ch.exhaustTicks--;
+      if (ch.ghostTicks > 0) ch.ghostTicks--;
 
       // Fountain heal
       const f = getTeamFountain(ch.team);
@@ -1016,6 +1032,20 @@ export class RiftSimulation {
       return;
     }
 
+    // Practice / Sandbox Mode commands (strictly disabled in normal/multiplayer matches)
+    if (
+      cmd.intent === 'practice_gold' ||
+      cmd.intent === 'practice_level' ||
+      cmd.intent === 'practice_refresh' ||
+      cmd.intent === 'practice_dummy' ||
+      cmd.intent === 'practice_toggle_minions' ||
+      cmd.intent === 'practice_teleport'
+    ) {
+      if (!this.practiceMode) return;
+      this.applyPracticeCommand(ch, cmd, events);
+      return;
+    }
+
     if (!ch.alive) return;
 
     const stunned = ch.cc.stunTicks > 0 || ch.cc.airborneTicks > 0 || ch.cc.charmTicks > 0;
@@ -1081,11 +1111,11 @@ export class RiftSimulation {
       const target = this.findUnit(cmd.targetId);
       if (!target || !target.alive || (target.kind !== 'monster' && target.team === ch.team)) return;
       if (target.kind === 'structure' && target.invulnerable) return;
+      if (!this.canTarget(ch.team, target)) return;
+      if (ch.order !== 'attack' || ch.targetId !== target.id) ch.waypoints = [];
       ch.recallEndTick = null;
       ch.order = 'attack';
       ch.targetId = target.id;
-      ch.moveGoalX = target.x;
-      ch.moveGoalY = target.y;
       return;
     }
 
@@ -1134,8 +1164,9 @@ export class RiftSimulation {
     if (item.consumableHeal) {
       if (ch.hp >= ch.maxHp) return;
       ch.gold -= item.cost;
-      ch.hp = Math.min(ch.maxHp, ch.hp + item.consumableHeal);
-      events.push({ type: 'heal', tick: this.tick, targetId: ch.id, amount: item.consumableHeal, x: ch.x, y: ch.y });
+      const healAmt = Math.round(item.consumableHeal * (ch.igniteTicks > 0 ? 0.6 : 1));
+      ch.hp = Math.min(ch.maxHp, ch.hp + healAmt);
+      events.push({ type: 'heal', tick: this.tick, targetId: ch.id, amount: healAmt, x: ch.x, y: ch.y });
       return;
     }
 
@@ -1157,9 +1188,71 @@ export class RiftSimulation {
     this.refreshChampionStats(ch);
   }
 
+  private applyPracticeCommand(ch: ChampionEntity, cmd: ScheduledCommand, events: SimEvent[]): void {
+    switch (cmd.intent) {
+      case 'practice_gold':
+        ch.gold += 5000;
+        events.push({ type: 'gold', tick: this.tick, champId: ch.id, amount: 5000, x: ch.x, y: ch.y });
+        break;
+      case 'practice_level':
+        if (ch.level < 18) {
+          const need = (LEVEL_XP[ch.level + 1] ?? ch.xp) - ch.xp;
+          this.grantXp(ch, Math.max(1, need), events);
+        }
+        break;
+      case 'practice_refresh':
+        ch.cd = { q: 0, w: 0, e: 0, r: 0, d: 0, f: 0, ward: 0 };
+        ch.hp = ch.maxHp;
+        ch.resource = ch.maxResource;
+        ch.shield = 0;
+        ch.cc = emptyCC();
+        ch.igniteTicks = 0;
+        ch.exhaustTicks = 0;
+        events.push({ type: 'heal', tick: this.tick, targetId: ch.id, amount: ch.maxHp, x: ch.x, y: ch.y });
+        break;
+      case 'practice_dummy': {
+        const oppTeam = oppositeTeam(ch.team);
+        const dummy =
+          this.champions.find((c) => c.team === oppTeam && c.isBot && c.role === 'top') ??
+          this.champions.find((c) => c.team === oppTeam && c.isBot);
+        if (!dummy) break;
+        const pos = resolveTerrainWallSlide(cmd.x ?? ch.x + 260, cmd.y ?? ch.y, dummy.radius);
+        dummy.alive = true;
+        dummy.x = quantize(pos.x);
+        dummy.y = quantize(pos.y);
+        dummy.maxHp = 10000;
+        dummy.hp = 10000;
+        dummy.shield = 0;
+        dummy.stats = { ...dummy.stats, maxHp: 10000, armor: 50, mr: 50 };
+        dummy.cc = emptyCC();
+        dummy.order = 'idle';
+        dummy.waypoints = [];
+        dummy.pendingAttack = null;
+        dummy.activeDash = null;
+        dummy.targetId = null;
+        dummy.playerName = 'Target Dummy';
+        break;
+      }
+      case 'practice_toggle_minions':
+        this.disableWaves = !this.disableWaves;
+        if (this.disableWaves) this.minions = [];
+        break;
+      case 'practice_teleport': {
+        const dest = resolveTerrainWallSlide(cmd.x ?? 4000, cmd.y ?? 4000, ch.radius);
+        ch.x = quantize(dest.x);
+        ch.y = quantize(dest.y);
+        ch.waypoints = [];
+        ch.pendingAttack = null;
+        ch.recallEndTick = null;
+        events.push({ type: 'vfx', tick: this.tick, kind: 'flash_blink', x: ch.x, y: ch.y, toX: dest.x, toY: dest.y, team: ch.team });
+        break;
+      }
+    }
+  }
+
   private castSummonerSpell(
     ch: ChampionEntity,
-    spell: 'flash' | 'ignite' | 'smite',
+    spell: SummonerSpellId,
     cdKey: 'd' | 'f',
     cmd: ScheduledCommand,
     events: SimEvent[]
@@ -1184,7 +1277,7 @@ export class RiftSimulation {
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'flash', x: dest.x, y: dest.y });
     } else if (spell === 'ignite') {
       const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, spec.range);
-      if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team) return;
+      if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || !this.canTarget(ch.team, target)) return;
       if (dist(ch.x, ch.y, target.x, target.y) > spec.range) return;
       target.igniteTicks = SUMMONER_SPELLS.ignite.durationTicks;
       target.igniteSourceId = ch.id;
@@ -1192,6 +1285,37 @@ export class RiftSimulation {
       ch.cd[cdKey] = spec.cooldownTicks;
       events.push({ type: 'vfx', tick: this.tick, kind: 'ignite_cast', x: target.x, y: target.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'ignite', x: target.x, y: target.y });
+    } else if (spell === 'heal') {
+      const baseHeal = 90 + ch.level * 18;
+      const applyHeal = (u: ChampionEntity) => {
+        const amt = Math.round(baseHeal * (u.igniteTicks > 0 ? 0.6 : 1));
+        u.hp = Math.min(u.maxHp, u.hp + amt);
+        u.healMsTicks = SUMMONER_SPELLS.heal.msTicks;
+        events.push({ type: 'heal', tick: this.tick, targetId: u.id, amount: amt, x: u.x, y: u.y });
+        events.push({ type: 'vfx', tick: this.tick, kind: 'heal_burst', x: u.x, y: u.y, team: ch.team });
+      };
+      applyHeal(ch);
+      const ally = this.champions
+        .filter((a) => a.alive && a.team === ch.team && a.id !== ch.id && dist(ch.x, ch.y, a.x, a.y) <= spec.range)
+        .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+      if (ally) applyHeal(ally);
+      ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'heal', x: ch.x, y: ch.y });
+    } else if (spell === 'exhaust') {
+      const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, spec.range);
+      if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || !this.canTarget(ch.team, target)) return;
+      if (dist(ch.x, ch.y, target.x, target.y) > spec.range) return;
+      target.exhaustTicks = SUMMONER_SPELLS.exhaust.durationTicks;
+      target.cc.slowPct = Math.max(target.cc.slowPct, 0.35);
+      target.cc.slowTicks = Math.max(target.cc.slowTicks, SUMMONER_SPELLS.exhaust.durationTicks);
+      ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'vfx', tick: this.tick, kind: 'exhaust_cast', x: target.x, y: target.y, team: ch.team });
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'exhaust', x: target.x, y: target.y });
+    } else if (spell === 'ghost') {
+      ch.ghostTicks = SUMMONER_SPELLS.ghost.durationTicks;
+      ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'vfx', tick: this.tick, kind: 'ghost_cast', x: ch.x, y: ch.y, team: ch.team });
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'ghost', x: ch.x, y: ch.y });
     } else if (spell === 'smite') {
       // Target nearest monster or enemy cannon/super minion in range
       let best: JungleMonsterEntity | MinionEntity | null = null;
@@ -1327,7 +1451,7 @@ export class RiftSimulation {
           });
         } else if (key === 'r') {
           const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, 420);
-          if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || dist(ch.x, ch.y, target.x, target.y) > 440) {
+          if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || !this.canTarget(ch.team, target) || dist(ch.x, ch.y, target.x, target.y) > 440) {
             ch.cd.r = 0;
             return;
           }
@@ -1415,7 +1539,7 @@ export class RiftSimulation {
           for (const mo of this.monsters) if (mo.alive) hit(mo);
         } else if (key === 'r') {
           const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, 350);
-          if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || dist(ch.x, ch.y, target.x, target.y) > 360) {
+          if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || !this.canTarget(ch.team, target) || dist(ch.x, ch.y, target.x, target.y) > 360) {
             ch.cd.r = 0;
             return;
           }
@@ -1781,13 +1905,19 @@ export class RiftSimulation {
     return res;
   }
 
+  private canTarget(team: Team, unit: AnyUnit): boolean {
+    if (unit.kind === 'structure' || unit.kind === 'monster') return true;
+    return isPointVisibleToSources(unit.x, unit.y, getBushIdAt(unit.x, unit.y),
+      unit.revealTicksLeft, this.collectVisionSources(team));
+  }
+
   private findClosestEnemyChamp(ch: ChampionEntity, range: number): ChampionEntity | null {
     let best: ChampionEntity | null = null;
     let bestD = range;
     for (const e of this.champions) {
       if (!e.alive || e.team === ch.team) continue;
       const d = dist(ch.x, ch.y, e.x, e.y);
-      if (d <= bestD) {
+      if (d <= bestD && this.canTarget(ch.team, e)) {
         best = e;
         bestD = d;
       }
@@ -1901,7 +2031,7 @@ export class RiftSimulation {
         if (this.tick >= ch.pendingAttack.releaseTick) {
           const t = this.findUnit(ch.pendingAttack.targetId);
           if (t && t.alive && (t.kind === 'monster' || t.team !== ch.team) && !(t.kind === 'structure' && t.invulnerable)) {
-            if (dist(ch.x, ch.y, t.x, t.y) <= spec.attackRange + t.radius) {
+            if (dist(ch.x, ch.y, t.x, t.y) <= spec.attackRange + t.radius && this.canTarget(ch.team, t)) {
               this.releaseChampBasic(ch, t, events);
             }
           }
@@ -1914,6 +2044,8 @@ export class RiftSimulation {
       const msMult =
         (ch.garenQMsTicks > 0 ? 1.35 : 1) *
         (ch.ahriWMsTicks > 0 ? 1.35 : 1) *
+        (ch.healMsTicks > 0 ? 1.3 : 1) *
+        (ch.ghostTicks > 0 ? 1.32 : 1) *
         (ch.cc.slowTicks > 0 ? 1 - ch.cc.slowPct : 1);
       const stepSpeed = (ch.stats.moveSpeed * msMult) / TICK_RATE;
 
@@ -1938,7 +2070,7 @@ export class RiftSimulation {
         if (ch.cc.rootTicks <= 0) this.moveAlongWaypoints(ch, stepSpeed);
       } else if (ch.order === 'attack') {
         const t = ch.targetId !== null ? this.findUnit(ch.targetId) : undefined;
-        if (!t || !t.alive || (t.kind === 'structure' && t.invulnerable)) {
+        if (!t || !t.alive || (t.kind === 'structure' && t.invulnerable) || !this.canTarget(ch.team, t)) {
           ch.order = 'idle';
           ch.targetId = null;
           continue;
@@ -2005,7 +2137,7 @@ export class RiftSimulation {
   private releaseChampBasic(ch: ChampionEntity, target: AnyUnit, events: SimEvent[]): void {
     const spec = CHAMPION_SPECS[ch.champion];
     const period = Math.max(8, Math.round(TICK_RATE / ch.stats.attackSpeed));
-    ch.nextAttackReadyTick = this.tick + period;
+    ch.nextAttackReadyTick = (ch.pendingAttack?.startTick ?? this.tick) + period;
 
     let dmg = ch.stats.ad;
     // Crit check
@@ -2051,7 +2183,7 @@ export class RiftSimulation {
       if (!u.alive || (u.kind !== 'monster' && u.team === ch.team)) return;
       if (u.kind === 'structure' && u.invulnerable) return;
       const d = dist(ch.x, ch.y, u.x, u.y);
-      if (d <= bestD) {
+      if (d <= bestD && this.canTarget(ch.team, u)) {
         best = u;
         bestD = d;
       }
@@ -2099,7 +2231,7 @@ export class RiftSimulation {
       if (!target) {
         for (const c of this.champions) {
           if (!c.alive || c.team === m.team) continue;
-          if (dist(m.x, m.y, c.x, c.y) <= reach + c.radius) {
+          if (dist(m.x, m.y, c.x, c.y) <= reach + c.radius && this.canTarget(m.team, c)) {
             target = c;
             break;
           }
@@ -2118,8 +2250,22 @@ export class RiftSimulation {
         }
       } else if (m.cc.rootTicks <= 0) {
         const wps = LANE_WAYPOINTS[m.lane];
-        const wp = wps[m.waypointIndex];
+        m.targetId = null;
+        let wp = wps[m.waypointIndex];
         if (!wp) continue;
+        // Side lanes end outside melee reach of some structures. Close the
+        // gap, then continue into the base once an inhibitor has fallen.
+        const final = m.waypointIndex === (m.team === 'blue' ? wps.length - 1 : 0);
+        let closest = final ? Infinity : 380;
+        for (const s of this.structures) {
+          if (!s.alive || s.team === m.team || s.invulnerable) continue;
+          if (s.lane !== m.lane && !(final && !s.lane)) continue;
+          const distance = dist(m.x, m.y, s.x, s.y);
+          if (distance < closest) {
+            closest = distance;
+            wp = s;
+          }
+        }
         const dx = wp.x - m.x;
         const dy = wp.y - m.y;
         const d = Math.hypot(dx, dy);
@@ -2421,6 +2567,9 @@ export class RiftSimulation {
     const srcChamp = !fromMonster ? this.champions.find((c) => c.id === sourceId) : undefined;
     let dmg = raw;
 
+    // Exhaust 35% outgoing damage reduction
+    if (srcChamp && srcChamp.exhaustTicks > 0) dmg *= 0.65;
+
     // Garen W 30% damage reduction
     if (target.kind === 'champion' && target.garenWTicks > 0) dmg *= 0.7;
 
@@ -2496,9 +2645,10 @@ export class RiftSimulation {
       for (const s of this.structures) {
         if (s.alive && s.structureKind === 'turret' && s.team === target.team) {
           if (dist(s.x, s.y, srcChamp.x, srcChamp.y) <= s.range && dist(s.x, s.y, target.x, target.y) <= s.range) {
+            s.aggroExpiresTick = this.tick + TURRET_AGGRO_TICKS;
             if (s.aggroChampId !== srcChamp.id) {
               s.aggroChampId = srcChamp.id;
-              s.aggroExpiresTick = this.tick + TURRET_AGGRO_TICKS;
+              s.consecutiveChampHits = 0;
               events.push({ type: 'turret_aggro', tick: this.tick, turretId: s.id, targetId: srcChamp.id });
             }
           }
@@ -2555,6 +2705,9 @@ export class RiftSimulation {
         else killerChamp.multiKillCount = 1;
         killerChamp.lastKillTick = this.tick;
         multiKill = killerChamp.multiKillCount;
+
+        // Ghost extends by +4s on champion kill
+        if (killerChamp.ghostTicks > 0) killerChamp.ghostTicks += 120;
 
         // Ahri Passive burst heal & R +1 charge!
         if (killerChamp.champion === 'ahri') {
@@ -2751,6 +2904,8 @@ export class RiftSimulation {
         garenQActive: c.garenQBuffTicks > 0,
         garenWActive: c.garenWTicks > 0,
         ignited: c.igniteTicks > 0,
+        exhausted: c.exhaustTicks > 0,
+        ghosting: c.ghostTicks > 0,
         markedByLeeQ: c.markedByLeeQOwnerId !== null && c.markedByLeeQTicks > 0,
         markedByEzrealW: c.markedByEzrealWOwnerId !== null && c.markedByEzrealWTicks > 0,
         markedByLuxP: c.markedByLuxPOwnerId !== null && c.markedByLuxPTicks > 0,
@@ -2764,6 +2919,7 @@ export class RiftSimulation {
       if (m.team !== team && !isPointVisibleToSources(m.x, m.y, getBushIdAt(m.x, m.y), m.revealTicksLeft, sources)) continue;
       minions.push({
         id: m.id,
+        lane: m.lane,
         minionKind: m.minionKind,
         team: m.team,
         x: m.x,
@@ -2789,7 +2945,7 @@ export class RiftSimulation {
       alive: s.alive,
       invulnerable: s.invulnerable,
       range: s.range,
-      targetId: s.targetId !== null && (s.team === team || visibleEnemyIds.has(s.targetId)) ? s.targetId : null
+      targetId: s.targetId !== null && (s.team === team || champions.some(c => c.id === s.targetId)) ? s.targetId : null
     }));
 
     const monsters: MonsterView[] = this.monsters.map((mo) => ({
@@ -2823,31 +2979,37 @@ export class RiftSimulation {
         returning: p.returning
       }));
 
-    const zones: ZoneView[] = this.zones.map((z) => ({
-      id: z.id,
-      kind: z.kind,
-      team: z.team,
-      x: z.x,
-      y: z.y,
-      dirX: z.dirX,
-      dirY: z.dirY,
-      radius: z.radius,
-      length: z.length,
-      halfWidth: z.halfWidth,
-      expiresTick: z.expiresTick
-    }));
+    const zones: ZoneView[] = this.zones
+      .filter(z => z.team === team || z.kind !== 'garen_e' || visibleEnemyIds.has(z.ownerId))
+      .map((z) => ({
+        id: z.id,
+        kind: z.kind,
+        team: z.team,
+        x: z.x,
+        y: z.y,
+        dirX: z.dirX,
+        dirY: z.dirY,
+        radius: z.radius,
+        length: z.length,
+        halfWidth: z.halfWidth,
+        expiresTick: z.expiresTick
+      }));
 
     const pings = this.pings.filter((p) => p.team === team);
 
     const events = includeEvents
       ? this.lastTickEvents.filter((ev) => {
           if (ev.type === 'ping') return ev.team === team;
+          if (ev.type === 'cast') return ev.team === team || (visibleEnemyIds.has(ev.champId)
+            && isPointVisibleToSources(ev.x, ev.y, getBushIdAt(ev.x, ev.y), 0, sources));
+          if (ev.type === 'gold') return champions.some(c => c.team === team && c.id === ev.champId);
+          if (ev.type === 'heal' || ev.type === 'turret_aggro') return champions.some(c => c.id === ev.targetId);
           if (ev.type === 'damage') {
             const targetIsVis =
               this.champions.some((c) => c.id === ev.targetId && (c.team === team || visibleEnemyIds.has(c.id))) ||
-              this.minions.some((m) => m.id === ev.targetId && m.team === team) ||
+              minions.some((m) => m.id === ev.targetId) ||
               this.structures.some((s) => s.id === ev.targetId) ||
-              this.monsters.some((mo) => mo.id === ev.targetId);
+              this.monsters.some((mo) => mo.id === ev.targetId && isPointVisibleToSources(ev.x, ev.y, getBushIdAt(ev.x, ev.y), 0, sources));
             return targetIsVis;
           }
           if (ev.type === 'vfx') {
@@ -2876,7 +3038,9 @@ export class RiftSimulation {
       zones,
       pings,
       visionSources: sources,
-      events
+      events,
+      practiceMode: this.practiceMode,
+      wavesEnabled: !this.disableWaves
     };
   }
 }

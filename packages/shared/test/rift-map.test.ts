@@ -6,10 +6,13 @@ import {
   findRiftPath,
   getBushIdAt,
   GRID_DIM,
+  HERO_RADIUS,
   isPointVisibleToSources,
   isWalkableWorld,
   JUNGLE_CAMPS,
+  LANE_WAYPOINTS,
   RED_FOUNTAIN,
+  resolveTerrainWallSlide,
   resolveWallBlink,
   RIFT_BUSHES,
   RIFT_STRUCTURES,
@@ -49,6 +52,27 @@ describe("Exact Summoner's Rift terrain & vision", () => {
     // Upper-left of Baron pit sits inside the curved solid wall
     const dest = resolveWallBlink(BARON_PIT.x, BARON_PIT.y, BARON_PIT.x - 240, BARON_PIT.y - 240, 30);
     expect(isWalkableWorld(dest.x, dest.y)).toBe(true);
+  });
+
+  it('walks from both fountains to every camp and lane waypoint with body clearance', () => {
+    const goals = [...JUNGLE_CAMPS, ...Object.values(LANE_WAYPOINTS).flat()];
+    for (const start of [BLUE_FOUNTAIN, RED_FOUNTAIN]) {
+      for (const goal of goals) {
+        const path = findRiftPath(start.x, start.y, goal.x, goal.y);
+        let pos = start;
+        for (let tick = 0; tick < 1800 && path.length; tick++) {
+          const next = path[0]!;
+          const dx = next.x - pos.x, dy = next.y - pos.y;
+          const distance = Math.hypot(dx, dy);
+          const scale = Math.min(1, 11 / (distance || 1));
+          pos = resolveTerrainWallSlide(pos.x + dx * scale, pos.y + dy * scale, HERO_RADIUS);
+          if (distance <= 11) path.shift();
+        }
+        const label = `from ${start.x},${start.y} to ${goal.x},${goal.y}`;
+        expect(path, label).toHaveLength(0);
+        expect(Math.hypot(pos.x - goal.x, pos.y - goal.y), label).toBeLessThan(90);
+      }
+    }
   });
 
   it('enforces bush concealment unless observer shares the same bush', () => {

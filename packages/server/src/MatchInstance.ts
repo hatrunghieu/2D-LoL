@@ -5,6 +5,7 @@ import {
   TICK_RATE,
   type PlayerCommand,
   type S2CMessage,
+  type SimEvent,
   type SlotConfig,
   type SlotId,
   type Team
@@ -29,6 +30,7 @@ export class MatchInstance {
   private onMatchEnd: () => void;
   private tickMs: number;
   private ended = false;
+  private pendingEvents: Record<Team, SimEvent[]> = { blue: [], red: [] };
 
   constructor(
     seed: number,
@@ -80,6 +82,11 @@ export class MatchInstance {
 
     if (this.sim.tick % 2 === 0 || this.sim.matchResult !== 'ongoing') {
       this.broadcastAll(false);
+    } else if (this.sim.lastTickEvents.length) {
+      // Snapshots run at half the simulation rate. Filter using vision at
+      // the time of the event before retaining it for the next broadcast.
+      this.pendingEvents.blue = this.sim.getTeamSnapshot('blue').events;
+      this.pendingEvents.red = this.sim.getTeamSnapshot('red').events;
     }
 
     if (this.sim.matchResult !== 'ongoing' && !this.ended) {
@@ -123,7 +130,7 @@ export class MatchInstance {
   public sendToSlot(slot: SlotId, resetInterpolation: boolean): void {
     const b = this.bindings[slot];
     if (!b || !b.socket || b.socket.readyState !== 1) return;
-    const snap = this.sim.getTeamSnapshot(b.team);
+    const snap = this.sim.getTeamSnapshot(b.team, false);
     if (resetInterpolation) snap.resetInterpolation = true;
     const msg: S2CMessage = { type: 'snapshot', snapshot: snap };
     b.socket.send(JSON.stringify(msg));
@@ -133,6 +140,9 @@ export class MatchInstance {
     // Serialize once per team for efficiency & strict FoW isolation
     const blueSnap = this.sim.getTeamSnapshot('blue');
     const redSnap = this.sim.getTeamSnapshot('red');
+    blueSnap.events.unshift(...this.pendingEvents.blue);
+    redSnap.events.unshift(...this.pendingEvents.red);
+    this.pendingEvents = { blue: [], red: [] };
     if (resetInterpolation) {
       blueSnap.resetInterpolation = true;
       redSnap.resetInterpolation = true;

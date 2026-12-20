@@ -43,6 +43,10 @@ export class RiftBotAI {
     return { slot: this.slot, seq: this.seq, intent, ...extra };
   }
 
+  public shouldThink(tick: number): boolean {
+    return (tick + this.offset) % 10 === 0;
+  }
+
   public decide(obs: RiftSnapshot, tick: number): PlayerCommand[] {
     const out: PlayerCommand[] = [];
     const me = obs.champions.find((c) => c.slot === this.slot);
@@ -113,6 +117,18 @@ export class RiftBotAI {
     const enemyChamps = obs.champions.filter((c) => c.alive && c.team === enemyTeam);
     const enemyMinions = obs.minions.filter((m) => m.alive && m.team === enemyTeam);
     const allyMinions = obs.minions.filter((m) => m.alive && m.team === this.team);
+    // Regroup under a friendly tower instead of returning alone into a duo.
+    const threats = enemyChamps.filter(e => dist(me.x, me.y, e.x, e.y) < 920);
+    if (threats.length >= 2) {
+      const allies = obs.champions.filter(c => c.alive && c.team === this.team && dist(me.x, me.y, c.x, c.y) < 850);
+      const cover = obs.structures
+        .filter(s => s.team === this.team && s.alive && s.structureKind === 'turret')
+        .sort((a, b) => dist(me.x, me.y, a.x, a.y) - dist(me.x, me.y, b.x, b.y))[0];
+      if (threats.length > allies.length && cover && dist(me.x, me.y, cover.x, cover.y) > 230) {
+        out.push(this.emit('move', { x: cover.x, y: cover.y }));
+        return out;
+      }
+    }
 
     const underUnsafeTurret = (x: number, y: number): boolean => {
       for (const t of enemyTurrets) {
@@ -173,7 +189,7 @@ export class RiftBotAI {
     }
 
     // 5. Jungler route (Lee Sin)
-    if (this.role === 'jungle' && (tick + this.offset) < 12 * 60 * 30) {
+    if (this.role === 'jungle' && tick < 12 * 60 * 30) {
       const side = this.team === 'blue' ? '_b' : '_r';
       const order = [`blue_sentinel${side}`, `wolves${side}`, `raptors${side}`, `red_bramble${side}`, 'dragon', 'baron'];
       for (let i = 0; i < order.length; i++) {
@@ -228,10 +244,29 @@ export class RiftBotAI {
       return out;
     }
 
-    // 8. March along assigned lane toward clash / enemy outer turret
+    // Follow the leading wave past the midpoint. Stage just behind it so
+    // minions enter turret range first, and fall back when the wave dies.
     const wps = LANE_WAYPOINTS[lane];
-    const targetIdx = this.team === 'blue' ? Math.min(wps.length - 1, Math.floor(wps.length * 0.45)) : Math.max(0, Math.floor(wps.length * 0.55));
-    const anchor = wps[targetIdx]!;
+    const blue = this.team === 'blue';
+    const anchor = wps[blue ? Math.floor((wps.length - 1) / 2) : Math.ceil((wps.length - 1) / 2)]!;
+    const progress = (p: {x: number; y: number}) => (blue ? 1 : -1) * (p.x - p.y);
+    let front: typeof allyMinions[number] | undefined;
+    for (const m of allyMinions) {
+      if (m.lane === lane && (!front || progress(m) > progress(front))) front = m;
+    }
+    if (front && (progress(front) > progress(anchor) || underUnsafeTurret(anchor.x, anchor.y))) {
+      const gap = dist(me.x, me.y, front.x, front.y);
+      const setback = spec.ranged ? 245 : 115;
+      if (gap > setback) {
+        out.push(this.emit('move', {
+          x: front.x + (me.x - front.x) * setback / gap,
+          y: front.y + (me.y - front.y) * setback / gap
+        }));
+      } else {
+        out.push(this.emit('stop'));
+      }
+      return out;
+    }
     out.push(this.emit('move', { x: anchor.x, y: anchor.y }));
     return out;
   }
