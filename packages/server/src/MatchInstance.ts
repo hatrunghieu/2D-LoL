@@ -1,6 +1,6 @@
 import {
   RECONNECT_GRACE_TICKS,
-  Simulation,
+  RiftSimulation,
   TICK_MS,
   TICK_RATE,
   type PlayerCommand,
@@ -19,94 +19,72 @@ interface SlotBinding {
   connected: boolean;
   disconnectedAtTick: number | null;
   botTakeover: boolean;
-  lastBroadcastGraceSec: number;
+  lastGraceSec: number;
 }
 
-/**
- * Authoritative 30 Hz duel match instance.
- * Broadcasts full team views at 15 Hz (every 2 ticks) strictly filtering
- * concealed entities, targets, projectiles, and events before JSON serialization.
- */
 export class MatchInstance {
-  public readonly sim: Simulation;
-  public readonly bindings: [SlotBinding, SlotBinding];
+  public readonly sim: RiftSimulation;
+  public readonly bindings: SlotBinding[];
   private timer: NodeJS.Timeout | null = null;
   private onMatchEnd: () => void;
   private tickMs: number;
-  private endedNotified = false;
-  private clientSeq = 0;
+  private ended = false;
+  private seqPad = 0;
 
   constructor(
     seed: number,
-    slots: [SlotConfig, SlotConfig],
-    tokens: [string, string],
-    sockets: [WebSocket | null, WebSocket | null],
+    slots: SlotConfig[],
+    tokens: string[],
+    sockets: Array<WebSocket | null>,
     onMatchEnd: () => void,
     tickMs: number = TICK_MS
   ) {
-    this.sim = new Simulation({ seed, slots });
+    this.sim = new RiftSimulation({ seed, slots });
     this.onMatchEnd = onMatchEnd;
     this.tickMs = tickMs;
-    this.bindings = [
-      {
-        slot: 0,
-        team: slots[0].team,
-        reconnectToken: tokens[0],
-        socket: sockets[0],
-        connected: sockets[0] !== null,
-        disconnectedAtTick: null,
-        botTakeover: slots[0].isBot,
-        lastBroadcastGraceSec: -1
-      },
-      {
-        slot: 1,
-        team: slots[1].team,
-        reconnectToken: tokens[1],
-        socket: sockets[1],
-        connected: sockets[1] !== null,
-        disconnectedAtTick: null,
-        botTakeover: slots[1].isBot,
-        lastBroadcastGraceSec: -1
-      }
-    ];
+    this.bindings = slots.map((cfg, slot) => ({
+      slot,
+      team: cfg.team,
+      reconnectToken: tokens[slot] ?? '',
+      socket: sockets[slot] ?? null,
+      connected: (sockets[slot] ?? null) !== null,
+      disconnectedAtTick: null,
+      botTakeover: cfg.isBot,
+      lastGraceSec: -1
+    }));
   }
 
   public start(): void {
-    // Send initial fresh team views immediately
-    this.sendTeamSnapshot(0, true);
-    this.sendTeamSnapshot(1, true);
+    this.broadcastAll(true);
     if (this.tickMs > 0) {
       this.timer = setInterval(() => this.stepOnce(), this.tickMs);
     }
   }
 
   public stepOnce(): void {
-    // Check disconnect grace periods
     for (const b of this.bindings) {
       if (!b.connected && !b.botTakeover && b.disconnectedAtTick !== null) {
         const elapsed = this.sim.tick - b.disconnectedAtTick;
-        const leftSec = Math.max(0, Math.ceil((RECONNECT_GRACE_TICKS - elapsed) / TICK_RATE));
+        const left = Math.max(0, Math.ceil((RECONNECT_GRACE_TICKS - elapsed) / TICK_RATE));
         if (elapsed >= RECONNECT_GRACE_TICKS) {
           b.botTakeover = true;
           this.sim.enableBotForSlot(b.slot);
-          this.notifyOpponentStatus(b, true, 0);
-        } else if (leftSec !== b.lastBroadcastGraceSec) {
-          b.lastBroadcastGraceSec = leftSec;
-          this.notifyOpponentStatus(b, false, leftSec);
+          this.broadcastStatus(b, true, 0);
+        } else if (left !== b.lastGraceSec) {
+          b.lastGraceSec = left;
+          this.broadcastStatus(b, false, left);
         }
       }
     }
 
     this.sim.step();
 
-    // Broadcast full team views at 15 Hz (every 2 ticks) or immediately on match end
     if (this.sim.tick % 2 === 0 || this.sim.matchResult !== 'ongoing') {
-      this.sendTeamSnapshot(0, false);
-      this.sendTeamSnapshot(1, false);
+      this.broadcastAll(false);
     }
 
-    if (this.sim.matchResult !== 'ongoing' && !this.endedNotified) {
-      this.endedNotified = true;
+    if (this.sim.matchResult !== 'ongoing' && !this.ended) {
+      this.ended = true;
       this.stopLoop();
       this.onMatchEnd();
     }
@@ -114,68 +92,75 @@ export class MatchInstance {
 
   public handleCommand(slot: SlotId, cmd: Omit<PlayerCommand, 'slot'>): void {
     const b = this.bindings[slot];
-    if (!b.connected || b.botTakeover) return;
+    if (!b || !b.connected || b.botTakeover) return;
     if (typeof cmd.seq !== 'number' || !Number.isFinite(cmd.seq)) return;
-    this.sim.queueCommand(
-      {
-        slot,
-        seq: cmd.seq,
-        intent: cmd.intent,
-        ...(typeof cmd.x === 'number' && Number.isFinite(cmd.x) ? { x: cmd.x } : {}),
-        ...(typeof cmd.y === 'number' && Number.isFinite(cmd.y) ? { y: cmd.y } : {}),
-        ...(typeof cmd.targetId === 'number' && Number.isFinite(cmd.targetId) ? { targetId: cmd.targetId } : {})
-      },
-      this.sim.tick
-    );
+    this.sim.queueCommand({ ...cmd, slot }, this.sim.tick);
   }
 
   public handleDisconnect(slot: SlotId): void {
     const b = this.bindings[slot];
+    if (!b) return;
     b.socket = null;
     if (!b.connected) return;
     b.connected = false;
     b.disconnectedAtTick = this.sim.tick;
-    b.lastBroadcastGraceSec = Math.ceil(RECONNECT_GRACE_TICKS / TICK_RATE);
-
-    // Stop hero immediately on disconnect
-    const stopSeq = Math.max(this.sim.lastSeq[slot] + 1, ++this.clientSeq + 1_000_000);
+    b.lastGraceSec = Math.ceil(RECONNECT_GRACE_TICKS / TICK_RATE);
+    const stopSeq = Math.max((this.sim.lastSeq[slot] ?? 0) + 1, ++this.seqPad + 1_000_000);
     this.sim.queueCommand({ slot, seq: stopSeq, intent: 'stop' }, this.sim.tick);
-
-    this.notifyOpponentStatus(b, false, b.lastBroadcastGraceSec);
+    this.broadcastStatus(b, false, b.lastGraceSec);
   }
 
   public handleReconnect(slot: SlotId, socket: WebSocket): boolean {
     const b = this.bindings[slot];
-    if (b.botTakeover) return false;
+    if (!b || b.botTakeover) return false;
     b.socket = socket;
     b.connected = true;
     b.disconnectedAtTick = null;
-    b.lastBroadcastGraceSec = -1;
-    this.notifyOpponentStatus(b, false, 0);
-    this.sendTeamSnapshot(slot, true);
+    b.lastGraceSec = -1;
+    this.broadcastStatus(b, false, 0);
+    this.sendToSlot(slot, true);
     return true;
   }
 
-  public sendTeamSnapshot(slot: SlotId, resetInterpolation: boolean): void {
+  public sendToSlot(slot: SlotId, resetInterpolation: boolean): void {
     const b = this.bindings[slot];
-    if (!b.socket || b.socket.readyState !== 1) return;
-    const snap = this.sim.getTeamView(b.team);
+    if (!b || !b.socket || b.socket.readyState !== 1) return;
+    const snap = this.sim.getTeamSnapshot(b.team);
     if (resetInterpolation) snap.resetInterpolation = true;
     const msg: S2CMessage = { type: 'snapshot', snapshot: snap };
     b.socket.send(JSON.stringify(msg));
   }
 
-  private notifyOpponentStatus(disconnected: SlotBinding, botTakeover: boolean, graceSecondsLeft: number): void {
-    const other: SlotBinding = this.bindings[disconnected.slot === 0 ? 1 : 0];
-    if (!other.socket || other.socket.readyState !== 1) return;
-    const msg: S2CMessage = {
-      type: 'opponent_status',
-      slot: disconnected.slot,
-      connected: disconnected.connected,
+  private broadcastAll(resetInterpolation: boolean): void {
+    // Serialize once per team for efficiency & strict FoW isolation
+    const blueSnap = this.sim.getTeamSnapshot('blue');
+    const redSnap = this.sim.getTeamSnapshot('red');
+    if (resetInterpolation) {
+      blueSnap.resetInterpolation = true;
+      redSnap.resetInterpolation = true;
+    }
+    const bluePayload = JSON.stringify({ type: 'snapshot', snapshot: blueSnap } satisfies S2CMessage);
+    const redPayload = JSON.stringify({ type: 'snapshot', snapshot: redSnap } satisfies S2CMessage);
+    for (const b of this.bindings) {
+      if (b.socket && b.socket.readyState === 1) {
+        b.socket.send(b.team === 'blue' ? bluePayload : redPayload);
+      }
+    }
+  }
+
+  private broadcastStatus(target: SlotBinding, botTakeover: boolean, graceSecondsLeft: number): void {
+    const payload = JSON.stringify({
+      type: 'player_status',
+      slot: target.slot,
+      connected: target.connected,
       botTakeover,
       graceSecondsLeft
-    };
-    other.socket.send(JSON.stringify(msg));
+    } satisfies S2CMessage);
+    for (const b of this.bindings) {
+      if (b.slot !== target.slot && b.socket && b.socket.readyState === 1) {
+        b.socket.send(payload);
+      }
+    }
   }
 
   public stopLoop(): void {

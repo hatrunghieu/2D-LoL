@@ -3,82 +3,60 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Glasswake — First Playable Match</title>
+    <title>2D League of Legends — Summoner's Rift 5v5</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <canvas id="arena-canvas"></canvas>
 
-    <!-- Pre-match Setup / Lobby Overlay -->
+    <!-- Main Menu / Champion Select -->
     <div id="menu-overlay" class="overlay">
       <div class="menu-card">
         <div class="brand-header">
-          <div class="brand-kicker">TIDAL CAUSEWAY DUEL</div>
-          <h1>GLASSWAKE</h1>
-          <p class="subtitle">Escort the wave, ride the shifting tide, shatter the tower, break the engine.</p>
+          <div class="brand-kicker">SUMMONER'S RIFT · 5V5</div>
+          <h1>LEAGUE 2D</h1>
+          <p class="subtitle">Pick your champion, lane, and team. Destroy the enemy Nexus.</p>
         </div>
 
         <div id="setup-panel">
-          <div class="section-row">
-            <label class="field-label">Mode</label>
-            <div class="segmented" id="mode-select">
-              <button data-mode="solo" class="seg-btn active">Solo vs Bot</button>
-              <button data-mode="mp" class="seg-btn">Multiplayer Room</button>
+          <div class="section-row two-col">
+            <div>
+              <label class="field-label">Mode</label>
+              <div class="segmented" id="mode-select">
+                <button data-mode="solo" class="seg-btn active">5v5 vs Bots</button>
+                <button data-mode="mp" class="seg-btn">Multiplayer Room</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Team</label>
+              <div class="segmented" id="team-select">
+                <button data-team="blue" class="seg-btn active blue-btn">Blue (Bottom-Left)</button>
+                <button data-team="red" class="seg-btn red-btn">Red (Top-Right)</button>
+              </div>
             </div>
           </div>
 
           <div class="section-row">
-            <label class="field-label">Choose Hero</label>
-            <div class="hero-cards" id="hero-select">
-              <button data-hero="brin" class="hero-card active">
-                <div class="hero-card-title">Brin <span class="role-tag">Melee</span></div>
-                <div class="hero-card-sub">Copper Shipwright · 1,130 HP · 340 MS</div>
-                <div class="hero-card-kit">
-                  <span><b>Q</b> Rivet Line (300×100 stun-free slow)</span>
-                  <span><b>W</b> Dry Dock (100 shield ring)</span>
-                </div>
-              </button>
-              <button data-hero="sela" class="hero-card">
-                <div class="hero-card-title">Sela <span class="role-tag ranged">Ranged</span></div>
-                <div class="hero-card-sub">Tide Surveyor · 920 HP · 320 MS</div>
-                <div class="hero-card-kit">
-                  <span><b>Q</b> Sounding (probe; reef refunds 3s)</span>
-                  <span><b>W</b> Tack (slide; active tide refunds 3s)</span>
-                </div>
-              </button>
-            </div>
+            <label class="field-label">Select Champion (5 Popular Heroes)</label>
+            <div class="champ-grid" id="champ-select"></div>
           </div>
 
           <div class="section-row two-col">
             <div>
-              <label class="field-label">Starting Side</label>
-              <div class="segmented" id="side-select">
-                <button data-side="west" class="seg-btn active">West</button>
-                <button data-side="east" class="seg-btn">East</button>
-              </div>
-            </div>
-            <div>
-              <label class="field-label">Casting Mode</label>
+              <label class="field-label">Cast Mode</label>
               <div class="segmented" id="cast-select">
-                <button data-cast="quick" class="seg-btn active">Quick</button>
-                <button data-cast="indicator" class="seg-btn">Indicator</button>
+                <button data-cast="quick" class="seg-btn active">Quick Cast</button>
+                <button data-cast="indicator" class="seg-btn">With Indicator</button>
               </div>
-            </div>
-          </div>
-
-          <div class="section-row two-col">
-            <div>
-              <label class="field-label" for="seed-input">Match Seed</label>
-              <input id="seed-input" class="text-input" type="number" value="1042" />
             </div>
             <div id="mp-name-wrap" class="hidden">
-              <label class="field-label" for="player-name-input">Name</label>
-              <input id="player-name-input" class="text-input" type="text" maxlength="16" value="Captain" />
+              <label class="field-label" for="player-name-input">Summoner Name</label>
+              <input id="player-name-input" class="text-input" type="text" maxlength="16" value="Summoner" />
             </div>
           </div>
 
           <div id="solo-actions" class="actions">
-            <button id="play-solo-btn" class="primary-btn">Play Duel vs Bot</button>
+            <button id="play-solo-btn" class="primary-btn">PLAY 5V5 MATCH</button>
           </div>
 
           <div id="mp-actions" class="mp-actions hidden">
@@ -91,116 +69,210 @@
           <div id="menu-error" class="error-text hidden"></div>
         </div>
 
-        <!-- Multiplayer Room Lobby -->
+        <!-- Multiplayer 5v5 Room Lobby -->
         <div id="lobby-panel" class="hidden">
           <div class="lobby-header">
             <span>Room Code: <strong id="lobby-code">------</strong></span>
             <button id="copy-code-btn" class="mini-btn">Copy Code</button>
           </div>
-          <div id="lobby-slots" class="lobby-slots"></div>
+          <div class="lobby-teams">
+            <div>
+              <div class="team-heading blue">BLUE TEAM</div>
+              <div id="lobby-blue" class="lobby-col"></div>
+            </div>
+            <div>
+              <div class="team-heading red">RED TEAM</div>
+              <div id="lobby-red" class="lobby-col"></div>
+            </div>
+          </div>
           <div class="actions">
-            <button id="start-mp-btn" class="primary-btn">Start Match</button>
+            <button id="start-mp-btn" class="primary-btn">Start 5v5 (Fill Empty with Bots)</button>
             <button id="leave-room-btn" class="secondary-btn">Leave</button>
           </div>
           <div id="lobby-error" class="error-text hidden"></div>
         </div>
 
         <div class="controls-hint">
-          <span><b>RMB</b> Move / Attack</span>
-          <span><b>A + LMB</b> Attack-Move</span>
-          <span><b>Q / W</b> Abilities</span>
-          <span><b>S</b> Stop</span>
-          <span><b>Space</b> Center Camera</span>
+          <span><b>RMB</b> Move/Attack</span>
+          <span><b>Q/W/E/R</b> Skills</span>
+          <span><b>Ctrl+Q/W/E/R</b> Level Up</span>
+          <span><b>D/F</b> Flash / Ignite·Smite</span>
+          <span><b>4</b> Ward</span>
+          <span><b>B</b> Recall</span>
+          <span><b>P</b> Shop</span>
+          <span><b>Tab</b> Scoreboard</span>
+          <span><b>Space/Y</b> Camera</span>
         </div>
       </div>
     </div>
 
-    <!-- In-Game HUD -->
+    <!-- In-Game LoL HUD -->
     <div id="hud" class="hidden">
-      <div id="hud-top" class="hud-top">
-        <div class="hud-score">
-          <span class="team-pill west" id="hud-west-kills">0</span>
-          <span class="match-clock" id="hud-clock">0:00</span>
-          <span class="team-pill east" id="hud-east-kills">0</span>
-        </div>
-        <div class="hud-mid-info">
-          <span id="hud-tide-pill" class="tide-pill">Tide: NORTH</span>
-          <span id="hud-lh" class="stat-pill">LH: 0</span>
-        </div>
-        <div class="hud-right-tools">
-          <span id="hud-perf" class="perf-pill">60 FPS</span>
-          <button id="hud-cast-toggle" class="tool-btn" title="Toggle Quick Cast / Indicator">Quick</button>
-          <button id="hud-mute-btn" class="tool-btn" title="Mute / Unmute SFX">SFX On</button>
+      <div class="hud-top-right">
+        <span class="score-blue" id="hud-blue-kills">0</span>
+        <span class="score-vs">vs</span>
+        <span class="score-red" id="hud-red-kills">0</span>
+        <span class="hud-sep">|</span>
+        <span id="hud-kda">0/0/0</span>
+        <span class="hud-sep">|</span>
+        <span id="hud-cs">0 CS</span>
+        <span class="hud-sep">|</span>
+        <span id="hud-clock">0:00</span>
+        <span class="hud-sep">|</span>
+        <span id="hud-fps" class="fps-pill">60 FPS</span>
+        <button id="hud-lock-btn" class="tool-btn" title="Camera Lock (Y)">Cam: Free</button>
+        <button id="hud-cast-btn" class="tool-btn" title="Toggle Cast Mode">Quick</button>
+        <button id="hud-mute-btn" class="tool-btn">SFX</button>
+      </div>
+
+      <div class="hud-objectives">
+        <span class="obj-badge" id="hud-blue-drake">B Drk: 0</span>
+        <span class="obj-badge" id="hud-red-drake">R Drk: 0</span>
+        <span class="obj-badge baron hidden" id="hud-baron-badge">BARON</span>
+      </div>
+
+      <div id="announcer" class="announcer hidden"></div>
+      <div id="kill-feed" class="kill-feed"></div>
+      <div id="status-banner" class="status-banner hidden"></div>
+      <div id="respawn-banner" class="respawn-banner hidden">RESPAWNING IN <span id="respawn-sec">0</span>s</div>
+
+      <!-- Bottom-center Champion Console -->
+      <div class="hud-bottom">
+        <div class="champ-console">
+          <div class="console-portrait" id="console-portrait">
+            <div class="champ-avatar" id="hud-avatar">AH</div>
+            <div class="level-badge" id="hud-level">1</div>
+          </div>
+
+          <div class="console-mid">
+            <div class="skills-row">
+              <div class="passive-slot" id="hud-passive" title="Passive">P</div>
+              <div class="skill-wrap" data-ab="q">
+                <button class="lvlup-btn hidden" data-lvl="q">+</button>
+                <div class="skill-slot" id="slot-q">
+                  <span class="hotkey">Q</span>
+                  <span class="ab-code" id="ab-q-code">Q</span>
+                  <div class="cd-mask hidden" id="cd-q"></div>
+                </div>
+                <div class="rank-pips" id="pips-q"></div>
+              </div>
+              <div class="skill-wrap" data-ab="w">
+                <button class="lvlup-btn hidden" data-lvl="w">+</button>
+                <div class="skill-slot" id="slot-w">
+                  <span class="hotkey">W</span>
+                  <span class="ab-code" id="ab-w-code">W</span>
+                  <div class="cd-mask hidden" id="cd-w"></div>
+                </div>
+                <div class="rank-pips" id="pips-w"></div>
+              </div>
+              <div class="skill-wrap" data-ab="e">
+                <button class="lvlup-btn hidden" data-lvl="e">+</button>
+                <div class="skill-slot" id="slot-e">
+                  <span class="hotkey">E</span>
+                  <span class="ab-code" id="ab-e-code">E</span>
+                  <div class="cd-mask hidden" id="cd-e"></div>
+                </div>
+                <div class="rank-pips" id="pips-e"></div>
+              </div>
+              <div class="skill-wrap" data-ab="r">
+                <button class="lvlup-btn hidden" data-lvl="r">+</button>
+                <div class="skill-slot ult" id="slot-r">
+                  <span class="hotkey">R</span>
+                  <span class="ab-code" id="ab-r-code">R</span>
+                  <div class="cd-mask hidden" id="cd-r"></div>
+                </div>
+                <div class="rank-pips" id="pips-r"></div>
+              </div>
+
+              <div class="summ-col">
+                <div class="summ-slot" id="slot-d"><span class="hotkey">D</span><span id="sum-d-lbl">FL</span><div class="cd-mask hidden" id="cd-d"></div></div>
+                <div class="summ-slot" id="slot-f"><span class="hotkey">F</span><span id="sum-f-lbl">IG</span><div class="cd-mask hidden" id="cd-f"></div></div>
+              </div>
+              <div class="summ-col">
+                <div class="summ-slot trinket" id="slot-ward"><span class="hotkey">4</span><span>WD</span><div class="cd-mask hidden" id="cd-ward"></div></div>
+                <div class="summ-slot recall" id="slot-recall"><span class="hotkey">B</span><span>RC</span></div>
+              </div>
+            </div>
+
+            <div class="bar-stack">
+              <div class="bar-bg hp">
+                <div class="bar-fill hp" id="hud-hp-fill"></div>
+                <div class="bar-shield" id="hud-shield-fill"></div>
+                <div class="bar-label" id="hud-hp-text">590 / 590</div>
+              </div>
+              <div class="bar-bg res" id="hud-res-wrap">
+                <div class="bar-fill res" id="hud-res-fill"></div>
+                <div class="bar-label" id="hud-res-text">420 / 420</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="console-right">
+            <div class="inv-grid" id="inv-grid"></div>
+            <div class="shop-row">
+              <span class="gold-text" id="hud-gold">500g</span>
+              <button class="shop-btn" id="open-shop-btn">Shop (P)</button>
+            </div>
+            <div class="mini-stats" id="hud-stats">AD 53 · AP 0 · ARM 24 · MR 30</div>
+          </div>
         </div>
       </div>
 
-      <div id="pause-banner" class="banner-pill hidden">PAUSED — Tab Hidden</div>
-      <div id="opponent-banner" class="banner-pill warn hidden"></div>
-      <div id="respawn-banner" class="respawn-banner hidden">RESPAWNING IN <span id="respawn-sec">8</span>s</div>
-
-      <div id="hud-bottom" class="hud-bottom">
-        <div class="hero-panel">
-          <div class="hero-badge" id="hud-hero-badge">
-            <div class="hero-name" id="hud-hero-name">Brin</div>
-            <div class="hero-team" id="hud-hero-team">West</div>
-          </div>
-
-          <div class="hero-center">
-            <div class="abilities-row">
-              <div class="ability-slot" id="slot-q">
-                <span class="hotkey">Q</span>
-                <span class="ab-name" id="ab-q-name">Rivet</span>
-                <div class="cd-overlay hidden" id="cd-q"></div>
-              </div>
-              <div class="ability-slot" id="slot-w">
-                <span class="hotkey">W</span>
-                <span class="ab-name" id="ab-w-name">Dock</span>
-                <div class="cd-overlay hidden" id="cd-w"></div>
-              </div>
+      <!-- Item Shop Modal (P) -->
+      <div id="shop-modal" class="modal hidden">
+        <div class="modal-card shop-card">
+          <div class="modal-header">
+            <div>
+              <strong>ITEM SHOP</strong>
+              <span class="shop-note" id="shop-note">Stand in Fountain to buy/sell</span>
             </div>
-
-            <div class="hp-bar-wrap">
-              <div class="hp-bar-bg">
-                <div class="hp-fill" id="hud-hp-fill"></div>
-                <div class="shield-fill" id="hud-shield-fill"></div>
-                <div class="hp-text" id="hud-hp-text">1130 / 1130</div>
-              </div>
-            </div>
-
-            <div class="scrap-bar-wrap">
-              <div class="scrap-bar-bg">
-                <div class="scrap-fill" id="hud-scrap-fill"></div>
-                <div class="scrap-text" id="hud-scrap-text">Scrap 0/5 · +0 DMG</div>
-              </div>
+            <div class="shop-head-right">
+              <span class="gold-text" id="shop-gold">500g</span>
+              <button id="close-shop-btn" class="mini-btn">✕</button>
             </div>
           </div>
+          <div class="shop-tabs" id="shop-tabs">
+            <button data-cat="rec" class="tab-btn active">Recommended</button>
+            <button data-cat="starter" class="tab-btn">Starters</button>
+            <button data-cat="boots" class="tab-btn">Boots</button>
+            <button data-cat="ad" class="tab-btn">AD / Crit</button>
+            <button data-cat="ap" class="tab-btn">AP</button>
+            <button data-cat="tank" class="tab-btn">Tank</button>
+          </div>
+          <div id="shop-items" class="shop-grid"></div>
+        </div>
+      </div>
 
-          <div class="hero-stats">
-            <div><span class="st-lbl">ATK</span> <strong id="hud-stat-atk">68</strong></div>
-            <div><span class="st-lbl">ARM</span> <strong id="hud-stat-arm">30</strong></div>
-            <div><span class="st-lbl">SPD</span> <strong id="hud-stat-spd">340</strong></div>
-            <div><span class="st-lbl">K/D</span> <strong id="hud-stat-kd">0/0</strong></div>
+      <!-- Tab 5v5 Scoreboard -->
+      <div id="scoreboard-modal" class="modal hidden">
+        <div class="modal-card sb-card">
+          <div class="sb-header">
+            <span class="blue">BLUE TEAM</span>
+            <span id="sb-score">0 — 0</span>
+            <span class="red">RED TEAM</span>
+          </div>
+          <div class="sb-cols">
+            <div id="sb-blue"></div>
+            <div id="sb-red"></div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- End of Match Result Overlay -->
+    <!-- Victory / Defeat Overlay -->
     <div id="result-overlay" class="overlay hidden">
       <div class="result-card">
         <div id="result-title" class="result-title">VICTORY</div>
-        <div id="result-sub" class="result-sub">Opposing engine destroyed</div>
+        <div id="result-sub" class="result-sub">Enemy Nexus destroyed</div>
         <div class="result-stats">
-          <div><span class="st-lbl">Time</span><strong id="res-time">0:00</strong></div>
-          <div><span class="st-lbl">Kills / Deaths</span><strong id="res-kd">0 / 0</strong></div>
-          <div><span class="st-lbl">Last Hits</span><strong id="res-lh">0</strong></div>
-          <div><span class="st-lbl">Scrap / Upgrades</span><strong id="res-scrap">0 / 0</strong></div>
+          <div><span class="st-lbl">Duration</span><strong id="res-time">0:00</strong></div>
+          <div><span class="st-lbl">K / D / A</span><strong id="res-kda">0/0/0</strong></div>
+          <div><span class="st-lbl">CS</span><strong id="res-cs">0</strong></div>
+          <div><span class="st-lbl">Team Score</span><strong id="res-score">0 - 0</strong></div>
         </div>
-        <div class="actions wrap">
-          <button id="rematch-btn" class="primary-btn">Rematch</button>
-          <button id="swap-btn" class="secondary-btn">Swap Heroes</button>
-          <button id="download-replay-btn" class="secondary-btn">Download Replay</button>
-          <button id="back-menu-btn" class="ghost-btn">Menu</button>
+        <div class="actions">
+          <button id="rematch-btn" class="primary-btn">Play Again</button>
+          <button id="back-menu-btn" class="secondary-btn">Champion Select</button>
         </div>
       </div>
     </div>

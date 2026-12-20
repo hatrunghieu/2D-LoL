@@ -1,57 +1,152 @@
 import {
-  HERO_SPECS,
-  SCRAP_DAMAGE_PER_UPGRADE,
-  SCRAP_MAX_UPGRADES,
-  SCRAP_PER_UPGRADE,
-  TEAM_SPAWN,
+  ALL_CHAMPIONS,
+  CHAMPION_SPECS,
+  FOUNTAIN_SHOP_RADIUS,
+  getTeamFountain,
+  ITEM_BY_ID,
+  ITEMS,
+  RECOMMENDED_ITEMS,
   TICK_RATE,
-  type HeroId,
+  type AbilityKey,
+  type ChampionId,
+  type RiftSnapshot,
   type RoomStateInfo,
-  type Team,
-  type TeamSnapshot
+  type Team
 } from '@glasswake/shared';
 import { AudioEngine } from './audio.js';
 import { Camera } from './camera.js';
 import { InputController } from './input.js';
-import { ArenaRenderer } from './renderer.js';
-import { TerrainTileCache } from './tileCache.js';
-import { LocalSimTransport, type IGameTransport } from './transport.js';
-import { WebSocketTransport } from './wsTransport.js';
+import { RiftRenderer } from './renderer.js';
+import { RiftTileCache } from './tileCache.js';
+import { LocalRiftTransport, type IGameTransport } from './transport.js';
+import { WebSocketRiftTransport } from './wsTransport.js';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
 const canvas = $<HTMLCanvasElement>('arena-canvas');
 const ctx = canvas.getContext('2d')!;
 
 const camera = new Camera();
-const tileCache = new TerrainTileCache();
-const renderer = new ArenaRenderer(tileCache);
+const tileCache = new RiftTileCache();
+const renderer = new RiftRenderer(tileCache);
 const audio = new AudioEngine();
 
 let mode: 'solo' | 'mp' = 'solo';
-let selectedHero: HeroId = 'brin';
-let selectedSide: Team = 'west';
+let selectedTeam: Team = 'blue';
+let selectedChamp: ChampionId = 'ahri';
+let shopOpen = false;
+let shopCat = 'rec';
 let transport: IGameTransport | null = null;
-let latestSnap: TeamSnapshot | null = null;
+let latestSnap: RiftSnapshot | null = null;
 let inGame = false;
 let resultShown = false;
-
-// Frame time tracking for p95 display
-const frameTimes: number[] = [];
-let lastRafMs = performance.now();
-let lastPerfUpdate = 0;
+let announcerUntil = 0;
 
 const input = new InputController(
   canvas,
   camera,
   () => latestSnap,
-  () => transport?.getMeta().team ?? selectedSide,
-  (cmd) => transport?.sendCommand(cmd)
+  () => transport?.getMeta().team ?? selectedTeam,
+  (cmd) => transport?.sendCommand(cmd),
+  () => toggleShop(),
+  () => {
+    camera.locked = !camera.locked;
+    $('hud-lock-btn').textContent = camera.locked ? 'Cam: Lock' : 'Cam: Free';
+  }
 );
 
+function buildChampGrid(): void {
+  const grid = $('champ-select');
+  grid.innerHTML = '';
+  for (const cid of ALL_CHAMPIONS) {
+    const spec = CHAMPION_SPECS[cid];
+    const btn = document.createElement('button');
+    btn.className = `champ-card${cid === selectedChamp ? ' active' : ''}`;
+    btn.dataset.champ = cid;
+    btn.innerHTML = `
+      <div style="display:flex;align-items:center;gap:6px;">
+        <div class="champ-swatch" style="background:${spec.color};">${spec.name.slice(0, 2).toUpperCase()}</div>
+        <div>
+          <div class="champ-card-name">${spec.name}</div>
+          <div class="champ-card-role">${spec.roleLabel}</div>
+        </div>
+      </div>
+      <div class="champ-card-kit">
+        <b>Q</b> ${spec.abilities.q.name}<br/>
+        <b>W</b> ${spec.abilities.w.name}<br/>
+        <b>E</b> ${spec.abilities.e.name}<br/>
+        <b>R</b> ${spec.abilities.r.name}
+      </div>
+    `;
+    btn.addEventListener('click', () => {
+      selectedChamp = cid;
+      grid.querySelectorAll('.champ-card').forEach((el) => el.classList.remove('active'));
+      btn.classList.add('active');
+    });
+    grid.appendChild(btn);
+  }
+}
+buildChampGrid();
+
 function formatClock(ticks: number): string {
-  const sec = Math.floor(ticks / TICK_RATE);
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const s = Math.floor(ticks / TICK_RATE);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function showAnnouncer(text: string): void {
+  const el = $('announcer');
+  el.textContent = text;
+  el.classList.remove('hidden');
+  announcerUntil = performance.now() + 2600;
+}
+
+function pushKillFeed(text: string): void {
+  const feed = $('kill-feed');
+  const row = document.createElement('div');
+  row.className = 'kf-row';
+  row.textContent = text;
+  feed.prepend(row);
+  while (feed.children.length > 5) feed.lastElementChild?.remove();
+  setTimeout(() => row.remove(), 8000);
+}
+
+function toggleShop(force?: boolean): void {
+  shopOpen = force !== undefined ? force : !shopOpen;
+  $('shop-modal').classList.toggle('hidden', !shopOpen);
+  if (shopOpen) renderShop();
+}
+
+function renderShop(): void {
+  const grid = $('shop-items');
+  const myTeam = transport?.getMeta().team ?? selectedTeam;
+  const me = latestSnap?.champions.find((c) => c.slot === transport?.getMeta().slot);
+  if (!me) return;
+  $('shop-gold').textContent = `${Math.floor(me.gold)}g`;
+  const f = getTeamFountain(myTeam);
+  const inFountain = !me.alive || Math.hypot(me.x - f.x, me.y - f.y) <= FOUNTAIN_SHOP_RADIUS;
+  $('shop-note').textContent = inFountain ? 'Click item to buy · Right-click inventory to sell' : 'Return to Fountain (B) to buy/sell';
+
+  const list =
+    shopCat === 'rec'
+      ? RECOMMENDED_ITEMS[me.champion].map((id) => ITEM_BY_ID[id]!).filter(Boolean)
+      : ITEMS.filter((i) => i.category === shopCat);
+
+  grid.innerHTML = '';
+  for (const item of list) {
+    const owned = !item.consumableHeal && me.items.includes(item.id);
+    const btn = document.createElement('button');
+    btn.className = `item-card${me.gold < item.cost || !inFountain ? ' unaffordable' : ''}`;
+    const statsStr = Object.entries(item.stats)
+      .map(([k, v]) => `+${v}${k === 'attackSpeed' || k === 'critChance' || k === 'lifeSteal' ? '%' : ''} ${k.toUpperCase()}`)
+      .join(' · ');
+    btn.innerHTML = `
+      <div class="item-title"><span>${item.name}${owned ? ' ✓' : ''}</span><span style="color:#f0d38c;">${item.cost}g</span></div>
+      <div class="item-stats">${statsStr || item.passiveDesc || ''}</div>
+    `;
+    btn.addEventListener('click', () => {
+      input.emit('buy_item', { itemId: item.id });
+    });
+    grid.appendChild(btn);
+  }
 }
 
 function wireTransport(t: IGameTransport): void {
@@ -63,68 +158,84 @@ function wireTransport(t: IGameTransport): void {
   t.onMatchStarted = (meta) => {
     inGame = true;
     resultShown = false;
+    shopOpen = false;
     $('menu-overlay').classList.add('hidden');
     $('result-overlay').classList.add('hidden');
     $('hud').classList.remove('hidden');
-    $('opponent-banner').classList.add('hidden');
+    $('shop-modal').classList.add('hidden');
+    $('kill-feed').innerHTML = '';
     input.setActive(true);
-    const sp = TEAM_SPAWN[meta.team];
-    camera.centerOn(sp.x + (meta.team === 'west' ? 280 : -280), sp.y);
+    const f = getTeamFountain(meta.team);
+    camera.centerOn(f.x + (meta.team === 'blue' ? 400 : -400), f.y + (meta.team === 'blue' ? -400 : 400));
   };
 
   t.onSnapshot = (snap) => {
     latestSnap = snap;
-    const myTeam = t.getMeta().team;
+    const meta = t.getMeta();
+    const me = snap.champions.find((c) => c.slot === meta.slot);
 
     for (const ev of snap.events) {
-      if (ev.type === 'damage') {
-        if (ev.amount > 0) {
-          renderer.pushFloatingText(ev.x, ev.y - 26, `-${ev.amount}`, ev.isTower ? '#ffbe66' : '#f7f9fa');
-        }
-        if (ev.absorbed > 0) {
-          renderer.pushFloatingText(ev.x, ev.y - 44, `(${ev.absorbed})`, '#bfe8ff');
-        }
-      } else if (ev.type === 'basic_hit' && ev.team === myTeam) {
-        audio.playHit(ev.ranged);
-      } else if (ev.type === 'ability_cast' && ev.team === myTeam) {
+      if (ev.type === 'damage' && ev.amount >= 25) {
+        const col = ev.damageType === 'true' ? '#ffffff' : ev.damageType === 'magic' ? '#7fe8ff' : '#ffcf7d';
+        renderer.pushFloat(ev.x, ev.y - 24, `-${ev.amount}`, col);
+      } else if (ev.type === 'gold' && ev.champId === me?.id) {
+        renderer.pushFloat(ev.x, ev.y - 20, `+${ev.amount}g`, '#ffd866');
+        audio.playGold();
+      } else if (ev.type === 'cast' && ev.champId === me?.id) {
         audio.playCast(ev.ability);
-      } else if (ev.type === 'reef_refund') {
-        renderer.pushFloatingText(ev.x, ev.y - 20, 'REEF -3s!', '#80e5fa');
-        if (ev.team === myTeam) audio.playRefund();
-      } else if (ev.type === 'tide_refund') {
-        renderer.pushFloatingText(ev.x, ev.y - 20, 'TIDE -3s!', '#80f7ff');
-        if (ev.team === myTeam) audio.playRefund();
-      } else if (ev.type === 'scrap_upgrade' && ev.team === myTeam) {
-        audio.playScrap();
-      } else if (ev.type === 'tower_aggro') {
-        const me = snap.heroes.find((h) => h.team === myTeam);
-        if (me && ev.targetHeroId === me.id) audio.playTowerAggro();
+      } else if (ev.type === 'beam_fire') {
+        renderer.pushBeam(ev.ox, ev.oy, ev.dirX, ev.dirY, ev.length, ev.halfWidth);
+        audio.playCast('r');
+      } else if (ev.type === 'kill_champ') {
+        const kName = CHAMPION_SPECS[ev.killerChamp].name;
+        const vName = CHAMPION_SPECS[ev.victimChamp].name;
+        const tag = ev.firstBlood ? 'FIRST BLOOD!' : ev.multiKill >= 2 ? ['', '', 'DOUBLE KILL!', 'TRIPLE KILL!', 'QUADRA KILL!', 'PENTAKILL!'][Math.min(5, ev.multiKill)]! : `${kName} slain ${vName}`;
+        showAnnouncer(tag);
+        pushKillFeed(`${kName} → ${vName}`);
+        audio.playKill();
+      } else if (ev.type === 'objective') {
+        const label = ev.kind.toUpperCase();
+        showAnnouncer(`${ev.team.toUpperCase()} ${label} SLAIN!`);
+        pushKillFeed(`${ev.team.toUpperCase()} took ${label}`);
+      } else if (ev.type === 'ping') {
+        audio.playPing();
+      } else if (ev.type === 'turret_aggro' && ev.targetId === me?.id) {
+        audio.playAggro();
       }
     }
 
-    updateHud(snap, myTeam);
+    updateHud(snap, meta.slot, meta.team);
+    if (shopOpen) renderShop();
+    if (input.tabHeld) renderScoreboard(snap);
+    $('scoreboard-modal').classList.toggle('hidden', !input.tabHeld);
+
     if (snap.matchResult !== 'ongoing' && !resultShown) {
-      showResult(snap, myTeam);
+      resultShown = true;
+      inGame = false;
+      input.setActive(false);
+      const win = (snap.matchResult === 'blue_win' && meta.team === 'blue') || (snap.matchResult === 'red_win' && meta.team === 'red');
+      $('result-title').textContent = win ? 'VICTORY' : 'DEFEAT';
+      $('result-title').classList.toggle('defeat', !win);
+      $('res-time').textContent = formatClock(snap.tick);
+      $('res-kda').textContent = `${me?.kills ?? 0}/${me?.deaths ?? 0}/${me?.assists ?? 0}`;
+      $('res-cs').textContent = String(me?.cs ?? 0);
+      $('res-score').textContent = `${snap.blueKills} - ${snap.redKills}`;
+      $('result-overlay').classList.remove('hidden');
+      audio.playEnd(win);
     }
   };
 
-  t.onRoomState = (room) => {
-    renderLobby(room);
-  };
-
-  t.onOpponentStatus = (status) => {
-    const el = $('opponent-banner');
-    if (status.connected) {
-      el.classList.add('hidden');
-    } else if (status.botTakeover) {
-      el.textContent = 'Opponent disconnected — Bot took over';
-      el.classList.remove('hidden');
-    } else {
-      el.textContent = `Opponent disconnected — holding slot (${status.graceSecondsLeft}s)`;
+  t.onRoomState = (room) => renderLobby(room);
+  t.onPlayerStatus = (st) => {
+    const el = $('status-banner');
+    if (st.connected) el.classList.add('hidden');
+    else {
+      el.textContent = st.botTakeover
+        ? `Player slot ${st.slot} disconnected — Bot took over`
+        : `Player slot ${st.slot} disconnected (${st.graceSecondsLeft}s grace)`;
       el.classList.remove('hidden');
     }
   };
-
   t.onError = (msg) => {
     const el = $('lobby-panel').classList.contains('hidden') ? $('menu-error') : $('lobby-error');
     el.textContent = msg;
@@ -132,26 +243,28 @@ function wireTransport(t: IGameTransport): void {
   };
 }
 
-function updateHud(snap: TeamSnapshot, myTeam: Team): void {
-  const west = snap.heroes.find((h) => h.team === 'west');
-  const east = snap.heroes.find((h) => h.team === 'east');
-  const me = snap.heroes.find((h) => h.team === myTeam);
-
-  $('hud-west-kills').textContent = String(west?.kills ?? 0);
-  $('hud-east-kills').textContent = String(east?.kills ?? 0);
+function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
+  $('hud-blue-kills').textContent = String(snap.blueKills);
+  $('hud-red-kills').textContent = String(snap.redKills);
   $('hud-clock').textContent = formatClock(snap.tick);
-  $('hud-tide-pill').textContent = `Tide: ${snap.activeTide.toUpperCase()} (${Math.ceil(snap.tideSwitchInTicks / TICK_RATE)}s)`;
+  $('hud-blue-drake').textContent = `B Drk: ${snap.blueDragons}`;
+  $('hud-red-drake').textContent = `R Drk: ${snap.redDragons}`;
+  const baron = $('hud-baron-badge');
+  baron.classList.toggle('hidden', snap.blueBaronTicks <= 0 && snap.redBaronTicks <= 0);
+  if (announcerUntil > 0 && performance.now() > announcerUntil) {
+    $('announcer').classList.add('hidden');
+    announcerUntil = 0;
+  }
 
-  const pauseEl = $('pause-banner');
-  pauseEl.classList.toggle('hidden', !transport?.getMeta().paused);
-
+  const me = snap.champions.find((c) => c.slot === mySlot);
   if (!me) return;
-  const spec = HERO_SPECS[me.hero];
-  $('hud-lh').textContent = `LH: ${me.lastHits}`;
-  $('hud-hero-name').textContent = spec.name;
-  $('hud-hero-team').textContent = me.team.toUpperCase();
-  $('ab-q-name').textContent = me.hero === 'brin' ? 'Rivet' : 'Sound';
-  $('ab-w-name').textContent = me.hero === 'brin' ? 'Dock' : 'Tack';
+  const spec = CHAMPION_SPECS[me.champion];
+  $('hud-kda').textContent = `${me.kills}/${me.deaths}/${me.assists}`;
+  $('hud-cs').textContent = `${me.cs} CS`;
+  $('hud-avatar').textContent = spec.name.slice(0, 2).toUpperCase();
+  ($('hud-avatar') as HTMLElement).style.background = spec.color;
+  $('hud-level').textContent = String(me.level);
+  $('hud-passive').title = `${spec.passiveName}: ${spec.passiveShort}`;
 
   const total = Math.max(me.maxHp, me.hp + me.shield);
   $('hud-hp-fill').style.width = `${(me.hp / total) * 100}%`;
@@ -159,99 +272,125 @@ function updateHud(snap: TeamSnapshot, myTeam: Team): void {
   $('hud-shield-fill').style.width = `${(me.shield / total) * 100}%`;
   $('hud-hp-text').textContent = me.shield > 0 ? `${me.hp} (+${me.shield}) / ${me.maxHp}` : `${me.hp} / ${me.maxHp}`;
 
-  const scrapInTier = me.upgrades >= SCRAP_MAX_UPGRADES ? SCRAP_PER_UPGRADE : me.scrap % SCRAP_PER_UPGRADE;
-  $('hud-scrap-fill').style.width = `${(scrapInTier / SCRAP_PER_UPGRADE) * 100}%`;
-  $('hud-scrap-text').textContent = `Scrap ${me.scrap} (${me.upgrades}/${SCRAP_MAX_UPGRADES}) · +${me.upgrades * SCRAP_DAMAGE_PER_UPGRADE} DMG`;
-
-  const cdQ = $('cd-q');
-  const cdW = $('cd-w');
-  if (me.qCooldown > 0) {
-    cdQ.textContent = (me.qCooldown / TICK_RATE).toFixed(1);
-    cdQ.classList.remove('hidden');
+  const resWrap = $('hud-res-wrap');
+  if (me.resourceType === 'none') {
+    resWrap.classList.add('hidden');
   } else {
-    cdQ.classList.add('hidden');
-  }
-  if (me.wCooldown > 0) {
-    cdW.textContent = (me.wCooldown / TICK_RATE).toFixed(1);
-    cdW.classList.remove('hidden');
-  } else {
-    cdW.classList.add('hidden');
+    resWrap.classList.remove('hidden');
+    $('hud-res-fill').style.width = `${(me.resource / Math.max(1, me.maxResource)) * 100}%`;
+    $('hud-res-fill').classList.toggle('energy', me.resourceType === 'energy');
+    $('hud-res-text').textContent = `${Math.floor(me.resource)} / ${me.maxResource}`;
   }
 
-  $('hud-stat-atk').textContent = String(spec.basic.damage + me.upgrades * SCRAP_DAMAGE_PER_UPGRADE);
-  $('hud-stat-arm').textContent = String(me.armor);
-  $('hud-stat-spd').textContent = String(Math.round(spec.speedPerSec * (me.inActiveTide ? 1.35 : 1)));
-  $('hud-stat-kd').textContent = `${me.kills}/${me.deaths}`;
+  for (const key of ['q', 'w', 'e', 'r'] as AbilityKey[]) {
+    const slotEl = $(`slot-${key}`);
+    slotEl.classList.toggle('unranked', me.ranks[key] <= 0);
+    slotEl.classList.toggle(
+      'active-recast',
+      (key === 'q' && me.leeQMarkActive) || (key === 'r' && me.ahriRCharges > 0) || (key === 'e' && me.luxEActive)
+    );
+    const cd = me.cd[key];
+    const cdEl = $(`cd-${key}`);
+    if (cd > 0) {
+      cdEl.textContent = (cd / TICK_RATE).toFixed(cd > 30 ? 0 : 1);
+      cdEl.classList.remove('hidden');
+    } else {
+      cdEl.classList.add('hidden');
+    }
+    const maxR = key === 'r' ? 3 : 5;
+    const pips = $(`pips-${key}`);
+    pips.innerHTML = Array.from({ length: maxR }, (_, i) => `<div class="pip${i < me.ranks[key] ? ' on' : ''}"></div>`).join('');
+    const lvlBtn = document.querySelector(`.lvlup-btn[data-lvl="${key}"]`) as HTMLButtonElement;
+    const canLvl =
+      me.skillPoints > 0 &&
+      (key === 'r' ? me.ranks.r < (me.level >= 16 ? 3 : me.level >= 11 ? 2 : me.level >= 6 ? 1 : 0) : me.ranks[key] < Math.min(5, Math.ceil(me.level / 2)));
+    lvlBtn.classList.toggle('hidden', !canLvl);
+  }
+
+  $('sum-d-lbl').textContent = me.spellD.slice(0, 2).toUpperCase();
+  $('sum-f-lbl').textContent = me.spellF.slice(0, 2).toUpperCase();
+  for (const sk of ['d', 'f', 'ward'] as const) {
+    const el = $(`cd-${sk}`);
+    if (me.cd[sk] > 0) { el.textContent = String(Math.ceil(me.cd[sk] / TICK_RATE)); el.classList.remove('hidden'); }
+    else el.classList.add('hidden');
+  }
+
+  const inv = $('inv-grid');
+  inv.innerHTML = '';
+  me.items.forEach((id, idx) => {
+    const cell = document.createElement('div');
+    cell.className = `inv-slot${id ? ' filled' : ''}`;
+    cell.textContent = id ? (ITEM_BY_ID[id]?.name.slice(0, 8) ?? id) : '';
+    cell.title = id ? `${ITEM_BY_ID[id]?.name} (Right-click in fountain to sell)` : 'Empty slot';
+    cell.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (id) input.emit('sell_item', { itemSlot: idx });
+    });
+    inv.appendChild(cell);
+  });
+
+  $('hud-gold').textContent = `${Math.floor(me.gold)}g`;
+  $('hud-stats').textContent = `AD ${me.stats.ad} · AP ${me.stats.ap} · ARM ${me.stats.armor} · MR ${me.stats.mr}`;
 
   const resp = $('respawn-banner');
   if (!me.alive) {
-    const left = Math.max(0, Math.ceil((me.respawnTick - snap.tick) / TICK_RATE));
-    $('respawn-sec').textContent = String(left);
+    $('respawn-sec').textContent = String(Math.max(0, Math.ceil((me.respawnTick - snap.tick) / TICK_RATE)));
     resp.classList.remove('hidden');
   } else {
     resp.classList.add('hidden');
   }
 }
 
-function showResult(snap: TeamSnapshot, myTeam: Team): void {
-  resultShown = true;
-  inGame = false;
-  input.setActive(false);
-
-  const won =
-    (snap.matchResult === 'west_win' && myTeam === 'west') ||
-    (snap.matchResult === 'east_win' && myTeam === 'east');
-  const isDraw = snap.matchResult === 'draw';
-
-  const title = $('result-title');
-  title.classList.remove('defeat', 'draw');
-  if (isDraw) {
-    title.textContent = 'DRAW';
-    title.classList.add('draw');
-    $('result-sub').textContent = 'Both engines fell simultaneously';
-  } else if (won) {
-    title.textContent = 'VICTORY';
-    $('result-sub').textContent = 'Opposing engine destroyed';
-  } else {
-    title.textContent = 'DEFEAT';
-    title.classList.add('defeat');
-    $('result-sub').textContent = 'Your engine has fallen';
-  }
-
-  audio.playMatchEnd(won);
-
-  const me = snap.heroes.find((h) => h.team === myTeam);
-  $('res-time').textContent = formatClock(snap.tick);
-  $('res-kd').textContent = `${me?.kills ?? 0} / ${me?.deaths ?? 0}`;
-  $('res-lh').textContent = String(me?.lastHits ?? 0);
-  $('res-scrap').textContent = `${me?.scrap ?? 0} / ${me?.upgrades ?? 0}`;
-
-  $('download-replay-btn').classList.toggle('hidden', transport?.getMeta().mode !== 'solo');
-  $('result-overlay').classList.remove('hidden');
+function renderScoreboard(snap: RiftSnapshot): void {
+  $('sb-score').textContent = `${snap.blueKills} — ${snap.redKills}`;
+  const renderSide = (team: Team, elId: string) => {
+    const el = $(elId);
+    el.innerHTML = '';
+    for (const c of snap.champions.filter((x) => x.team === team)) {
+      const row = document.createElement('div');
+      row.className = 'sb-row';
+      row.innerHTML = `<span><b>Lv${c.level} ${CHAMPION_SPECS[c.champion].name}</b> (${c.role.toUpperCase()})</span><span>${c.kills}/${c.deaths}/${c.assists} · ${c.cs} CS</span>`;
+      el.appendChild(row);
+    }
+  };
+  renderSide('blue', 'sb-blue');
+  renderSide('red', 'sb-red');
 }
 
 function renderLobby(room: RoomStateInfo): void {
   $('setup-panel').classList.add('hidden');
   $('lobby-panel').classList.remove('hidden');
   $('lobby-code').textContent = room.roomCode;
-  $('lobby-error').classList.add('hidden');
-
-  const wrap = $('lobby-slots');
-  wrap.innerHTML = '';
+  const blueEl = $('lobby-blue');
+  const redEl = $('lobby-red');
+  blueEl.innerHTML = '';
+  redEl.innerHTML = '';
   for (const s of room.slots) {
-    const div = document.createElement('div');
-    div.className = 'lobby-slot-card';
-    div.innerHTML = `
-      <div><strong>${s.team.toUpperCase()}</strong> · ${s.hero.toUpperCase()}</div>
-      <div style="color:#8eaab8;font-size:11px;margin-top:4px;">
-        ${s.isBot ? 'Bot Opponent' : `${s.playerName} (${s.connected ? 'Ready' : 'Offline'})`}
-      </div>
-    `;
-    wrap.appendChild(div);
+    const row = document.createElement('div');
+    row.className = 'lobby-slot';
+    row.innerHTML = `<span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span><span style="color:#93a7b8;">${s.isBot ? 'Bot' : s.playerName}</span>`;
+    (s.team === 'blue' ? blueEl : redEl).appendChild(row);
   }
 }
 
-// Menu controls
+// UI event bindings
+document.querySelectorAll('.lvlup-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    input.emit('level_up', { ability: (btn as HTMLElement).dataset.lvl as AbilityKey });
+  });
+});
+
+$('open-shop-btn').addEventListener('click', () => toggleShop());
+$('close-shop-btn').addEventListener('click', () => toggleShop(false));
+document.querySelectorAll('#shop-tabs .tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#shop-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    shopCat = (btn as HTMLElement).dataset.cat!;
+    renderShop();
+  });
+});
+
 document.querySelectorAll('#mode-select .seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('#mode-select .seg-btn').forEach((b) => b.classList.remove('active'));
@@ -263,160 +402,89 @@ document.querySelectorAll('#mode-select .seg-btn').forEach((btn) => {
   });
 });
 
-document.querySelectorAll('#hero-select .hero-card').forEach((btn) => {
+document.querySelectorAll('#team-select .seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('#hero-select .hero-card').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('#team-select .seg-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    selectedHero = (btn as HTMLElement).dataset.hero as HeroId;
+    selectedTeam = (btn as HTMLElement).dataset.team as Team;
   });
 });
 
-document.querySelectorAll('#side-select .seg-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('#side-select .seg-btn').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    selectedSide = (btn as HTMLElement).dataset.side as Team;
-  });
-});
-
-function setCastMode(cm: 'quick' | 'indicator'): void {
+const setCast = (cm: 'quick' | 'indicator') => {
   input.castMode = cm;
-  input.activeIndicator = null;
-  document.querySelectorAll('#cast-select .seg-btn').forEach((b) => {
-    b.classList.toggle('active', (b as HTMLElement).dataset.cast === cm);
-  });
-  $('hud-cast-toggle').textContent = cm === 'quick' ? 'Quick' : 'Indic';
-}
-
-document.querySelectorAll('#cast-select .seg-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    setCastMode((btn as HTMLElement).dataset.cast as 'quick' | 'indicator');
-  });
-});
-
-$('hud-cast-toggle').addEventListener('click', () => {
-  setCastMode(input.castMode === 'quick' ? 'indicator' : 'quick');
-});
-
-$('hud-mute-btn').addEventListener('click', () => {
-  audio.muted = !audio.muted;
-  $('hud-mute-btn').textContent = audio.muted ? 'SFX Off' : 'SFX On';
-});
+  input.indicatorAbility = null;
+  document.querySelectorAll('#cast-select .seg-btn').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cast === cm));
+  $('hud-cast-btn').textContent = cm === 'quick' ? 'Quick' : 'Indic';
+};
+document.querySelectorAll('#cast-select .seg-btn').forEach((btn) => btn.addEventListener('click', () => setCast((btn as HTMLElement).dataset.cast as 'quick' | 'indicator')));
+$('hud-cast-btn').addEventListener('click', () => setCast(input.castMode === 'quick' ? 'indicator' : 'quick'));
+$('hud-lock-btn').addEventListener('click', () => { camera.locked = !camera.locked; $('hud-lock-btn').textContent = camera.locked ? 'Cam: Lock' : 'Cam: Free'; });
+$('hud-mute-btn').addEventListener('click', () => { audio.muted = !audio.muted; $('hud-mute-btn').textContent = audio.muted ? 'Muted' : 'SFX'; });
 
 $('play-solo-btn').addEventListener('click', () => {
-  const seed = Number(($<HTMLInputElement>('seed-input')).value) || 1042;
-  const local = new LocalSimTransport(selectedHero, selectedSide, seed);
+  const local = new LocalRiftTransport(selectedTeam, selectedChamp, Date.now() & 0xfffffff);
   wireTransport(local);
   local.start();
 });
 
 $('create-room-btn').addEventListener('click', () => {
-  $('menu-error').classList.add('hidden');
-  const seed = Number(($<HTMLInputElement>('seed-input')).value) || 1042;
-  const name = ($<HTMLInputElement>('player-name-input')).value.trim() || 'Captain';
-  const ws = new WebSocketTransport();
+  const name = ($<HTMLInputElement>('player-name-input')).value.trim() || 'Summoner';
+  const ws = new WebSocketRiftTransport();
   wireTransport(ws);
-  ws.createRoom(selectedHero, selectedSide, name, seed);
+  ws.createRoom(selectedTeam, selectedChamp, name);
 });
 
 $('join-room-btn').addEventListener('click', () => {
-  $('menu-error').classList.add('hidden');
   const code = ($<HTMLInputElement>('room-code-input')).value.trim();
-  const name = ($<HTMLInputElement>('player-name-input')).value.trim() || 'Challenger';
-  if (!code) {
-    $('menu-error').textContent = 'Enter a 6-character room code';
-    $('menu-error').classList.remove('hidden');
-    return;
-  }
-  const ws = new WebSocketTransport();
+  const name = ($<HTMLInputElement>('player-name-input')).value.trim() || 'Summoner';
+  if (!code) { $('menu-error').textContent = 'Enter room code'; $('menu-error').classList.remove('hidden'); return; }
+  const ws = new WebSocketRiftTransport();
   wireTransport(ws);
-  ws.joinRoom(code, name);
+  ws.joinRoom(code, selectedTeam, selectedChamp, name);
 });
 
-$('copy-code-btn').addEventListener('click', () => {
-  const code = $('lobby-code').textContent ?? '';
-  void navigator.clipboard?.writeText(code);
-  $('copy-code-btn').textContent = 'Copied!';
-  setTimeout(() => ($('copy-code-btn').textContent = 'Copy Code'), 1200);
-});
-
-$('start-mp-btn').addEventListener('click', () => {
-  if (transport instanceof WebSocketTransport) transport.startMatch();
-});
-
-$('leave-room-btn').addEventListener('click', () => {
-  transport?.dispose();
-  transport = null;
-  $('lobby-panel').classList.add('hidden');
-  $('setup-panel').classList.remove('hidden');
-});
-
-$('rematch-btn').addEventListener('click', () => {
-  transport?.rematch();
-});
-
-$('swap-btn').addEventListener('click', () => {
-  transport?.swapHeroes();
-});
-
-$('download-replay-btn').addEventListener('click', () => {
-  const replay = transport?.exportReplay();
-  if (!replay) return;
-  const blob = new Blob([JSON.stringify(replay, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `glasswake-replay-seed${replay.seed}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-});
-
+$('copy-code-btn').addEventListener('click', () => { void navigator.clipboard?.writeText($('lobby-code').textContent ?? ''); });
+$('start-mp-btn').addEventListener('click', () => { if (transport instanceof WebSocketRiftTransport) transport.startMatch(); });
+$('leave-room-btn').addEventListener('click', () => { transport?.dispose(); transport = null; $('lobby-panel').classList.add('hidden'); $('setup-panel').classList.remove('hidden'); });
+$('rematch-btn').addEventListener('click', () => transport?.rematch());
 $('back-menu-btn').addEventListener('click', () => {
-  transport?.dispose();
-  transport = null;
-  latestSnap = null;
-  inGame = false;
-  input.setActive(false);
-  $('result-overlay').classList.add('hidden');
-  $('hud').classList.add('hidden');
-  $('lobby-panel').classList.add('hidden');
-  $('setup-panel').classList.remove('hidden');
-  $('menu-overlay').classList.remove('hidden');
+  transport?.dispose(); transport = null; latestSnap = null; inGame = false; input.setActive(false);
+  $('result-overlay').classList.add('hidden'); $('hud').classList.add('hidden');
+  $('lobby-panel').classList.add('hidden'); $('setup-panel').classList.remove('hidden'); $('menu-overlay').classList.remove('hidden');
 });
 
-// Resize handling
 window.addEventListener('resize', () => camera.resize(canvas));
 camera.resize(canvas);
 
-// Render loop (independent of 30 Hz sim tick)
+let lastMs = performance.now();
+let fpsAcc = 0;
+let fpsCount = 0;
+
 function frame(now: number): void {
-  const dtMs = now - lastRafMs;
-  lastRafMs = now;
-  const dtSec = Math.min(0.1, Math.max(0, dtMs / 1000));
-
-  frameTimes.push(dtMs);
-  if (frameTimes.length > 180) frameTimes.shift();
-
-  if (now - lastPerfUpdate > 400 && inGame) {
-    lastPerfUpdate = now;
-    const sorted = [...frameTimes].sort((a, b) => a - b);
-    const p95 = sorted[Math.floor(sorted.length * 0.95)] ?? 16.7;
-    const fps = dtMs > 0 ? Math.round(1000 / Math.max(1, sorted[Math.floor(sorted.length / 2)] ?? 16.7)) : 60;
-    const mib = (tileCache.approxBytes / (1024 * 1024)).toFixed(1);
-    $('hud-perf').textContent = `${fps} FPS · p95 ${p95.toFixed(1)}ms · ${mib}M`;
+  const dtMs = now - lastMs;
+  lastMs = now;
+  fpsAcc += dtMs;
+  fpsCount++;
+  if (fpsAcc > 500) {
+    const fps = Math.round((fpsCount * 1000) / Math.max(1, fpsAcc));
+    $('hud-fps').textContent = `${fps} FPS`;
+    fpsAcc = 0;
+    fpsCount = 0;
   }
 
-  const myTeam = transport?.getMeta().team ?? selectedSide;
+  const meta = transport?.getMeta();
+  const myTeam = meta?.team ?? selectedTeam;
   if (inGame && latestSnap) {
-    const me = latestSnap.heroes.find((h) => h.team === myTeam);
-    input.updateEdgePan(dtSec, me);
+    const me = latestSnap.champions.find((c) => c.slot === meta?.slot);
+    input.updateCamera(Math.min(0.1, dtMs / 1000), me ? { x: me.x, y: me.y } : undefined);
   }
 
-  const wsTransport = transport instanceof WebSocketTransport ? transport : null;
-  const resolver = wsTransport
-    ? (k: 'hero' | 'minion', id: number, x: number, y: number) => wsTransport.getInterpolatedPos(k, id, x, y)
-    : (_k: 'hero' | 'minion', _id: number, x: number, y: number) => ({ x, y });
+  const wsT = transport instanceof WebSocketRiftTransport ? transport : null;
+  const resolvePos = wsT
+    ? (k: 'champion' | 'minion', id: number, x: number, y: number) => wsT.getInterpolatedPos(k, id, x, y)
+    : (_k: 'champion' | 'minion', _id: number, x: number, y: number) => ({ x, y });
 
-  renderer.render(ctx, camera, latestSnap, input, myTeam, resolver);
+  renderer.render(ctx, camera, latestSnap, input, myTeam, resolvePos);
   requestAnimationFrame(frame);
 }
 

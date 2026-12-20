@@ -1,26 +1,24 @@
 import {
-  otherHero,
-  Simulation,
+  createDefault5v5Slots,
+  RiftSimulation,
   TICK_MS,
-  type HeroId,
+  type ChampionId,
   type PlayerCommand,
-  type ReplayData,
+  type RiftSnapshot,
   type RoomStateInfo,
   type SlotId,
-  type Team,
-  type TeamSnapshot
+  type Team
 } from '@glasswake/shared';
 
 export interface TransportMeta {
   mode: 'solo' | 'mp';
   slot: SlotId;
   team: Team;
-  hero: HeroId;
-  seed: number;
+  champion: ChampionId;
   paused: boolean;
 }
 
-export interface OpponentStatus {
+export interface PlayerStatusMsg {
   slot: SlotId;
   connected: boolean;
   botTakeover: boolean;
@@ -28,89 +26,76 @@ export interface OpponentStatus {
 }
 
 export interface IGameTransport {
-  onSnapshot: ((snap: TeamSnapshot) => void) | null;
+  onSnapshot: ((snap: RiftSnapshot) => void) | null;
   onRoomState: ((room: RoomStateInfo) => void) | null;
   onMatchStarted: ((meta: TransportMeta) => void) | null;
-  onOpponentStatus: ((status: OpponentStatus) => void) | null;
+  onPlayerStatus: ((st: PlayerStatusMsg) => void) | null;
   onError: ((msg: string) => void) | null;
-
   getMeta(): TransportMeta;
   sendCommand(cmd: Omit<PlayerCommand, 'slot'>): void;
   rematch(): void;
-  swapHeroes(): void;
-  exportReplay(): ReplayData | null;
   dispose(): void;
 }
 
-/**
- * Local 0ms simulation transport running at 30 Hz via fixed-timestep accumulator.
- * Pauses cleanly when tab visibility becomes hidden.
- */
-export class LocalSimTransport implements IGameTransport {
-  public onSnapshot: ((snap: TeamSnapshot) => void) | null = null;
+export class LocalRiftTransport implements IGameTransport {
+  public onSnapshot: ((snap: RiftSnapshot) => void) | null = null;
   public onRoomState: ((room: RoomStateInfo) => void) | null = null;
   public onMatchStarted: ((meta: TransportMeta) => void) | null = null;
-  public onOpponentStatus: ((status: OpponentStatus) => void) | null = null;
+  public onPlayerStatus: ((st: PlayerStatusMsg) => void) | null = null;
   public onError: ((msg: string) => void) | null = null;
 
-  private sim: Simulation;
-  private slot: SlotId = 0;
+  private sim: RiftSimulation;
+  private slot: SlotId;
   private team: Team;
-  private hero: HeroId;
+  private champion: ChampionId;
   private seed: number;
   private paused = false;
-  private accumMs = 0;
-  private lastFrameMs = 0;
   private rafId: number | null = null;
-  private visibilityHandler: () => void;
+  private lastMs = 0;
+  private accum = 0;
+  private visHandler: () => void;
 
-  constructor(hero: HeroId, team: Team, seed: number) {
-    this.hero = hero;
+  constructor(team: Team, champion: ChampionId, seed = 2026) {
     this.team = team;
+    this.champion = champion;
     this.seed = seed | 0;
-    this.sim = this.createSim(this.hero, this.team, this.seed);
-
-    this.visibilityHandler = () => {
+    const roleIdx = { garen: 0, lee_sin: 1, ahri: 2, ezreal: 3, lux: 4 }[champion];
+    this.slot = (team === 'blue' ? 0 : 5) + roleIdx;
+    this.sim = this.makeSim();
+    this.visHandler = () => {
       this.paused = document.hidden;
       if (!this.paused) {
-        this.lastFrameMs = performance.now();
-        this.accumMs = 0;
+        this.lastMs = performance.now();
+        this.accum = 0;
       }
     };
-    document.addEventListener('visibilitychange', this.visibilityHandler);
+    document.addEventListener('visibilitychange', this.visHandler);
   }
 
-  private createSim(playerHero: HeroId, playerTeam: Team, seed: number): Simulation {
-    const enemyTeam: Team = playerTeam === 'west' ? 'east' : 'west';
-    const enemyHero = otherHero(playerHero);
-    return new Simulation({
-      seed,
-      slots: [
-        { team: playerTeam, hero: playerHero, isBot: false },
-        { team: enemyTeam, hero: enemyHero, isBot: true }
-      ]
+  private makeSim(): RiftSimulation {
+    return new RiftSimulation({
+      seed: this.seed,
+      slots: createDefault5v5Slots(this.team, this.champion, this.slot)
     });
   }
 
   public start(): void {
-    this.lastFrameMs = performance.now();
+    this.lastMs = performance.now();
     this.onMatchStarted?.(this.getMeta());
-    this.onSnapshot?.(this.sim.getTeamView(this.team));
+    this.onSnapshot?.(this.sim.getTeamSnapshot(this.team));
     const loop = (now: number) => {
-      const dt = Math.min(100, Math.max(0, now - this.lastFrameMs));
-      this.lastFrameMs = now;
+      const dt = Math.min(100, Math.max(0, now - this.lastMs));
+      this.lastMs = now;
       if (!this.paused && this.sim.matchResult === 'ongoing') {
-        this.accumMs += dt;
+        this.accum += dt;
         let stepped = false;
-        while (this.accumMs >= TICK_MS) {
-          this.accumMs -= TICK_MS;
+        while (this.accum >= TICK_MS) {
+          this.accum -= TICK_MS;
           this.sim.step();
           stepped = true;
           if (this.sim.matchResult !== 'ongoing') break;
         }
-        if (stepped) {
-          this.onSnapshot?.(this.sim.getTeamView(this.team));
-        }
+        if (stepped) this.onSnapshot?.(this.sim.getTeamSnapshot(this.team));
       }
       this.rafId = requestAnimationFrame(loop);
     };
@@ -118,14 +103,7 @@ export class LocalSimTransport implements IGameTransport {
   }
 
   public getMeta(): TransportMeta {
-    return {
-      mode: 'solo',
-      slot: this.slot,
-      team: this.team,
-      hero: this.hero,
-      seed: this.seed,
-      paused: this.paused
-    };
+    return { mode: 'solo', slot: this.slot, team: this.team, champion: this.champion, paused: this.paused };
   }
 
   public sendCommand(cmd: Omit<PlayerCommand, 'slot'>): void {
@@ -134,29 +112,15 @@ export class LocalSimTransport implements IGameTransport {
   }
 
   public rematch(): void {
-    this.accumMs = 0;
-    this.sim = this.createSim(this.hero, this.team, this.seed);
-    const snap = this.sim.getTeamView(this.team);
-    snap.resetInterpolation = true;
+    this.seed = (this.seed + 1) | 0;
+    this.accum = 0;
+    this.sim = this.makeSim();
     this.onMatchStarted?.(this.getMeta());
-    this.onSnapshot?.(snap);
-  }
-
-  /** Keeps seed and player side fixed while swapping Brin <-> Sela. */
-  public swapHeroes(): void {
-    this.hero = otherHero(this.hero);
-    this.rematch();
-  }
-
-  public exportReplay(): ReplayData {
-    return this.sim.exportReplay();
+    this.onSnapshot?.(this.sim.getTeamSnapshot(this.team));
   }
 
   public dispose(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    document.removeEventListener('visibilitychange', this.visibilityHandler);
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    document.removeEventListener('visibilitychange', this.visHandler);
   }
 }

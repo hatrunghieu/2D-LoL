@@ -1,44 +1,31 @@
-import { clamp, VIEW_ASPECT, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '@glasswake/shared';
+import { clamp, VIEW_ASPECT, VIEW_HEIGHT, VIEW_WIDTH, WORLD_SIZE } from '@glasswake/shared';
 
-export interface ViewportRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-/**
- * Fixed 900-unit vertical 16:9 letterboxed camera with DPR-aware backing buffer
- * and exact pointer conversion across resize & browser zoom.
- */
 export class Camera {
-  public x = WORLD_WIDTH / 2;
-  public y = WORLD_HEIGHT / 2;
+  public x = 4000;
+  public y = 4000;
   public readonly viewWidth = VIEW_WIDTH;
   public readonly viewHeight = VIEW_HEIGHT;
+  public locked = false;
 
-  // CSS pixel metrics
   public cssWidth = 1280;
   public cssHeight = 720;
   public dpr = 1;
-  public viewport: ViewportRect = { x: 0, y: 0, width: 1280, height: 720 };
+  public viewport = { x: 0, y: 0, width: 1280, height: 720 };
 
   public resize(canvas: HTMLCanvasElement): void {
     const rect = canvas.getBoundingClientRect();
     this.cssWidth = Math.max(1, rect.width || window.innerWidth);
     this.cssHeight = Math.max(1, rect.height || window.innerHeight);
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
-
-    const backingW = Math.round(this.cssWidth * this.dpr);
-    const backingH = Math.round(this.cssHeight * this.dpr);
-    if (canvas.width !== backingW || canvas.height !== backingH) {
-      canvas.width = backingW;
-      canvas.height = backingH;
+    const bw = Math.round(this.cssWidth * this.dpr);
+    const bh = Math.round(this.cssHeight * this.dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
     }
 
-    // Fit 16:9 letterbox inside cssWidth x cssHeight
-    const screenAspect = this.cssWidth / this.cssHeight;
-    if (screenAspect > VIEW_ASPECT) {
+    const aspect = this.cssWidth / this.cssHeight;
+    if (aspect > VIEW_ASPECT) {
       const h = this.cssHeight;
       const w = h * VIEW_ASPECT;
       this.viewport = { x: (this.cssWidth - w) / 2, y: 0, width: w, height: h };
@@ -50,8 +37,8 @@ export class Camera {
   }
 
   public centerOn(wx: number, wy: number): void {
-    this.x = clamp(wx, this.viewWidth / 2, WORLD_WIDTH - this.viewWidth / 2);
-    this.y = clamp(wy, this.viewHeight / 2, WORLD_HEIGHT - this.viewHeight / 2);
+    this.x = clamp(wx, this.viewWidth / 2, WORLD_SIZE - this.viewWidth / 2);
+    this.y = clamp(wy, this.viewHeight / 2, WORLD_SIZE - this.viewHeight / 2);
   }
 
   public pan(dx: number, dy: number): void {
@@ -66,38 +53,26 @@ export class Camera {
     return this.y - this.viewHeight / 2;
   }
 
-  /** Converts browser clientX/clientY into world coordinates through bounds, letterbox, and camera. */
-  public screenToWorld(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number; y: number } {
-    const rect = canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const scaleX = this.viewWidth / Math.max(1, this.viewport.width);
-    const scaleY = this.viewHeight / Math.max(1, this.viewport.height);
-    const wx = this.worldLeft + (sx - this.viewport.x) * scaleX;
-    const wy = this.worldTop + (sy - this.viewport.y) * scaleY;
-    return { x: wx, y: wy };
-  }
-
-  /** Converts world coordinates into CSS pixels relative to canvas top-left. */
-  public worldToScreen(wx: number, wy: number): { x: number; y: number } {
-    const sx = this.viewport.x + ((wx - this.worldLeft) / this.viewWidth) * this.viewport.width;
-    const sy = this.viewport.y + ((wy - this.worldTop) / this.viewHeight) * this.viewport.height;
-    return { x: sx, y: sy };
-  }
-
   public getScale(): number {
     return this.viewport.width / this.viewWidth;
   }
 
-  /** Minimap rect in CSS pixels inside the letterboxed viewport (bottom-right). */
-  public getMinimapRect(): ViewportRect {
-    const w = Math.round(Math.min(280, this.viewport.width * 0.24));
-    const h = Math.round((w * WORLD_HEIGHT) / WORLD_WIDTH);
+  public screenToWorld(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number; y: number } {
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
     return {
-      x: this.viewport.x + this.viewport.width - w - 14,
-      y: this.viewport.y + this.viewport.height - h - 14,
-      width: w,
-      height: h
+      x: this.worldLeft + ((sx - this.viewport.x) / Math.max(1, this.viewport.width)) * this.viewWidth,
+      y: this.worldTop + ((sy - this.viewport.y) / Math.max(1, this.viewport.height)) * this.viewHeight
+    };
+  }
+
+  public getMinimapRect(): { x: number; y: number; size: number } {
+    const size = Math.round(Math.min(206, Math.max(148, this.viewport.height * 0.27)));
+    return {
+      x: this.viewport.x + this.viewport.width - size - 12,
+      y: this.viewport.y + this.viewport.height - size - 12,
+      size
     };
   }
 
@@ -110,12 +85,10 @@ export class Camera {
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
     const mm = this.getMinimapRect();
-    if (sx < mm.x || sx > mm.x + mm.width || sy < mm.y || sy > mm.y + mm.height) {
-      return null;
-    }
+    if (sx < mm.x || sx > mm.x + mm.size || sy < mm.y || sy > mm.y + mm.size) return null;
     return {
-      x: ((sx - mm.x) / mm.width) * WORLD_WIDTH,
-      y: ((sy - mm.y) / mm.height) * WORLD_HEIGHT
+      x: ((sx - mm.x) / mm.size) * WORLD_SIZE,
+      y: ((sy - mm.y) / mm.size) * WORLD_SIZE
     };
   }
 }

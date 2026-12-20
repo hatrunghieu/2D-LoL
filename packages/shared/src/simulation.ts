@@ -1,350 +1,545 @@
+import { CHAMPION_SPECS } from './champions.js';
 import {
-  BRIN_Q,
-  BRIN_W,
-  computePhysicalDamage,
-  ENGINE_MAX_HP,
-  ENGINE_POS,
-  ENGINE_RADIUS,
+  BARON_BUFF_TICKS,
+  BARON_FIRST_TICK,
+  BARON_RECALL_TICKS,
+  BARON_RESPAWN_TICKS,
+  BLUE_FOUNTAIN,
+  BUFF_DURATION_TICKS,
+  CAMP_FIRST_TICK,
+  CAMP_RESPAWN_TICKS,
+  CHAMPION_BY_ROLE,
+  computeCooldownTicks,
+  computeMitigatedDamage,
+  DRAGON_FIRST_TICK,
+  DRAGON_RESPAWN_TICKS,
+  FOUNTAIN_HEAL_PCT_PER_SEC,
+  FOUNTAIN_RADIUS,
+  FOUNTAIN_SHOP_RADIUS,
+  getTeamFountain,
+  GOLD_REWARDS,
   HERO_RADIUS,
-  HERO_RESPAWN_TICKS,
-  HERO_SPECS,
-  MELEE_MINION_SPEC,
-  MINION_BOLT_SPEED_PER_SEC,
-  MINION_MOVE_PER_TICK,
-  MINION_PERIOD_TICKS,
-  MINION_WINDUP_TICKS,
-  MIST_ATTACK_REVEAL_TICKS,
-  MIST_PATCH,
-  MIST_REVEAL_DIST,
+  INHIB_RADIUS,
+  INHIB_RESPAWN_TICKS,
+  LEVEL_XP,
+  NEXUS_RADIUS,
   oppositeTeam,
+  PASSIVE_GOLD_PER_SEC,
   quantize,
-  RANGED_MINION_SPEC,
-  REEFS,
-  RULES_VERSION,
-  SCRAP_DAMAGE_PER_UPGRADE,
-  SCRAP_MAX_UPGRADES,
-  SCRAP_PER_HERO,
-  SCRAP_PER_MINION,
-  SCRAP_PER_UPGRADE,
-  SELA_Q,
-  SELA_W,
-  SPAWN_HEAL_ACCUM_THRESHOLD,
-  SPAWN_HEAL_PER_SEC_PCT,
-  SPAWN_HEAL_RADIUS,
-  STRUCTURE_BACKDOOR_MULT,
-  STRUCTURE_BACKDOOR_RANGE,
-  TEAM_SPAWN,
+  RECALL_TICKS,
+  RED_FOUNTAIN,
+  respawnTicksForLevel,
+  ROLE_BY_CHAMPION,
+  STARTING_GOLD,
+  STRUCTURE_HP,
+  SUMMONER_SPELLS,
   TICK_RATE,
-  TIDE_LANES,
-  TIDE_SPEED_BONUS,
-  TIDE_SWITCH_TICKS,
-  TIDE_TELEGRAPH_TICKS,
-  TOWER_AGGRO_TICKS,
-  TOWER_BOLT_SPEED_PER_SEC,
-  TOWER_DAMAGE,
-  TOWER_MAX_HP,
-  TOWER_PERIOD_TICKS,
-  TOWER_POS,
-  TOWER_RADIUS,
-  TOWER_RANGE,
+  TURRET_AGGRO_TICKS,
+  TURRET_BASE_DAMAGE,
+  TURRET_BOLT_SPEED,
+  TURRET_PERIOD_TICKS,
+  TURRET_RADIUS,
+  TURRET_RANGE,
+  VISION_RADIUS,
+  WARD_COOLDOWN_TICKS,
+  WARD_DURATION_TICKS,
+  WARD_PLACE_RANGE,
   WAVE_FIRST_TICK,
   WAVE_INTERVAL_TICKS,
-  WAVE_SPAWN_POS,
-  WAVE_SPACING,
-  WORLD_HEIGHT,
-  WORLD_WIDTH,
+  WORLD_SIZE,
+  XP_RANGE,
+  XP_REWARDS,
+  type ChampionId,
+  type Lane,
+  type Role,
   type SlotId,
   type Team
 } from './constants.js';
 import {
   circleVsObb,
   clamp,
-  computeWaypointsAroundReefs,
   dist,
   distSq,
-  expandRect,
-  pointInRect,
-  resolveCircleWallSlide,
-  segmentVsCircle,
-  segmentVsRect
+  segmentVsCircle
 } from './geometry.js';
+import { ITEM_BY_ID } from './items.js';
+import {
+  findRiftPath,
+  getBushIdAt,
+  isPointVisibleToSources,
+  JUNGLE_CAMPS,
+  LANE_WAYPOINTS,
+  resolveTerrainWallSlide,
+  resolveWallBlink,
+  RIFT_STRUCTURES,
+  segmentHitsTerrainWall
+} from './riftMap.js';
 import { SeededRng } from './rng.js';
 import type {
-  HeroEntity,
-  HeroView,
+  AbilityKey,
+  CCState,
+  ChampionEntity,
+  ChampionView,
+  ComputedStats,
+  JungleMonsterEntity,
   MatchResult,
   MinionEntity,
+  MinionKind,
   MinionView,
+  MonsterView,
+  PendingBeam,
+  PingNotice,
   PlayerCommand,
   ProjectileEntity,
   ProjectileView,
-  ReplayCheckpoint,
-  ReplayData,
+  RiftSnapshot,
   ScheduledCommand,
   SimEvent,
   SlotConfig,
   StructureEntity,
   StructureView,
-  TeamSnapshot,
-  TideStrip,
+  VisionSource,
+  WardEntity,
+  WardView,
   ZoneEntity,
   ZoneView
 } from './types.js';
-import { BotController } from './bot.js';
+import { RiftBotAI } from './botAI.js';
 
-export interface SimulationOptions {
-  seed: number;
-  slots: [SlotConfig, SlotConfig];
-  disableWaveSpawner?: Partial<Record<Team, boolean>>;
-  disableBots?: boolean;
+type AnyUnit = ChampionEntity | MinionEntity | StructureEntity | JungleMonsterEntity;
+
+function emptyCC(): CCState {
+  return {
+    stunTicks: 0,
+    rootTicks: 0,
+    silenceTicks: 0,
+    slowPct: 0,
+    slowTicks: 0,
+    charmTicks: 0,
+    charmSourceId: null,
+    airborneTicks: 0
+  };
 }
 
-type AnyUnit = HeroEntity | MinionEntity | StructureEntity;
-
-/** Exact FNV-1a 64-bit hash builder for deterministic cross-runtime canonical state hashing. */
-class Hasher {
-  private h = 0xcbf29ce484222325n;
-  private static readonly PRIME = 0x100000001b3n;
-  private static readonly MASK = 0xffffffffffffffffn;
-
-  str(v: string): void {
-    for (let i = 0; i < v.length; i++) {
-      this.h ^= BigInt(v.charCodeAt(i));
-      this.h = (this.h * Hasher.PRIME) & Hasher.MASK;
+export function createDefault5v5Slots(
+  playerTeam: Team = 'blue',
+  playerChamp: ChampionId = 'ahri',
+  humanSlot: SlotId | null = 0
+): SlotConfig[] {
+  const roles: Role[] = ['top', 'jungle', 'mid', 'adc', 'support'];
+  const slots: SlotConfig[] = [];
+  for (const team of ['blue', 'red'] as const) {
+    for (let i = 0; i < roles.length; i++) {
+      const role = roles[i]!;
+      const slotId = (team === 'blue' ? 0 : 5) + i;
+      const champion = team === playerTeam && role === ROLE_BY_CHAMPION[playerChamp] ? playerChamp : CHAMPION_BY_ROLE[role];
+      const spec = CHAMPION_SPECS[champion];
+      slots.push({
+        team,
+        role,
+        champion,
+        isBot: humanSlot === null || slotId !== humanSlot,
+        spellD: spec.defaultD,
+        spellF: spec.defaultF,
+        playerName: humanSlot !== null && slotId === humanSlot ? 'Player' : `${spec.name} Bot`
+      });
     }
-    this.byte(0xff);
   }
-
-  byte(b: number): void {
-    this.h ^= BigInt(b & 0xff);
-    this.h = (this.h * Hasher.PRIME) & Hasher.MASK;
-  }
-
-  num(v: number): void {
-    const q = Math.round(v * 1024);
-    this.str(String(q));
-  }
-
-  int(v: number): void {
-    this.str(String(v | 0));
-  }
-
-  bool(v: boolean): void {
-    this.byte(v ? 1 : 0);
-  }
-
-  hex(): string {
-    return this.h.toString(16).padStart(16, '0');
-  }
+  return slots;
 }
 
-export class Simulation {
+export interface RiftSimOptions {
+  seed: number;
+  slots?: SlotConfig[];
+  disableBots?: boolean;
+  disableWaves?: boolean;
+  disableJungle?: boolean;
+}
+
+export class RiftSimulation {
   public tick = 0;
   public readonly seed: number;
-  public readonly slots: [SlotConfig, SlotConfig];
-  public readonly combatRng: SeededRng;
-  public readonly botRng: SeededRng;
+  public readonly slots: SlotConfig[];
+  public readonly rng: SeededRng;
   public matchResult: MatchResult = 'ongoing';
 
-  public heroes: HeroEntity[] = [];
+  public champions: ChampionEntity[] = [];
   public minions: MinionEntity[] = [];
   public structures: StructureEntity[] = [];
+  public monsters: JungleMonsterEntity[] = [];
+  public wards: WardEntity[] = [];
   public projectiles: ProjectileEntity[] = [];
   public zones: ZoneEntity[] = [];
+  public pings: PingNotice[] = [];
+  public pendingBeams: PendingBeam[] = [];
 
-  public lastSeq: Record<SlotId, number> = { 0: -1, 1: -1 };
-  public replayCommands: ScheduledCommand[] = [];
-  public replayCheckpoints: ReplayCheckpoint[] = [];
+  public blueKills = 0;
+  public redKills = 0;
+  public blueDragons = 0;
+  public redDragons = 0;
+  public blueBaronTicks = 0;
+  public redBaronTicks = 0;
+  public firstBloodClaimed = false;
+
+  public lastSeq: Record<number, number> = {};
   public lastTickEvents: SimEvent[] = [];
+  public bots: Map<SlotId, RiftBotAI> = new Map();
 
-  // Diagnostics / test inspection
-  public waveSpawnsCount: Record<Team, number> = { west: 0, east: 0 };
-  public botControllers: Partial<Record<SlotId, BotController>> = {};
-
-  private nextEntityId = 1;
+  private nextId = 1;
   private pendingCommands: ScheduledCommand[] = [];
-  private disableWaveSpawner: Partial<Record<Team, boolean>>;
   private disableBots: boolean;
-  private matchEndedEmitted = false;
-  private rewardKeys = new Set<string>();
+  private disableWaves: boolean;
+  private disableJungle: boolean;
+  private waveNumber = 0;
 
-  constructor(options: SimulationOptions) {
-    this.seed = options.seed | 0;
-    this.slots = [
-      { ...options.slots[0] },
-      { ...options.slots[1] }
-    ];
-    this.combatRng = new SeededRng(this.seed ^ 0x9e3779b9);
-    this.botRng = new SeededRng(this.seed ^ 0x517cc1b7);
-    this.disableWaveSpawner = options.disableWaveSpawner ?? {};
-    this.disableBots = options.disableBots ?? false;
+  constructor(opts: RiftSimOptions) {
+    this.seed = opts.seed | 0;
+    this.slots = (opts.slots ?? createDefault5v5Slots()).map((s) => ({ ...s }));
+    this.rng = new SeededRng(this.seed);
+    this.disableBots = opts.disableBots ?? false;
+    this.disableWaves = opts.disableWaves ?? false;
+    this.disableJungle = opts.disableJungle ?? false;
 
+    for (let i = 0; i < this.slots.length; i++) this.lastSeq[i] = -1;
     this.initWorld();
   }
 
   private allocId(): number {
-    return this.nextEntityId++;
+    return this.nextId++;
   }
 
   private initWorld(): void {
-    // Structures: west tower, west engine, east tower, east engine (stable IDs 1..4)
-    for (const team of ['west', 'east'] as const) {
+    // 1. Structures (22 turrets, 6 inhibitors, 2 nexuses)
+    for (const s of RIFT_STRUCTURES) {
+      const hp =
+        s.kind === 'nexus'
+          ? STRUCTURE_HP.nexus
+          : s.kind === 'inhibitor'
+            ? STRUCTURE_HP.inhibitor
+            : STRUCTURE_HP[s.tier!];
+      const radius =
+        s.kind === 'nexus' ? NEXUS_RADIUS : s.kind === 'inhibitor' ? INHIB_RADIUS : TURRET_RADIUS;
       this.structures.push({
         id: this.allocId(),
         kind: 'structure',
-        structureKind: 'tower',
-        team,
-        x: TOWER_POS[team].x,
-        y: TOWER_POS[team].y,
-        radius: TOWER_RADIUS,
-        hp: TOWER_MAX_HP,
-        maxHp: TOWER_MAX_HP,
+        structureKind: s.kind,
+        tier: s.tier,
+        team: s.team,
+        lane: s.lane,
+        x: s.x,
+        y: s.y,
+        radius,
+        hp,
+        maxHp: hp,
         alive: true,
-        locked: false,
-        range: TOWER_RANGE,
+        invulnerable: s.kind !== 'turret' || s.tier !== 'outer',
+        respawnTick: 0,
+        range: s.kind === 'turret' ? TURRET_RANGE : 0,
         nextShotTick: 0,
         targetId: null,
-        aggroHeroId: null,
+        aggroChampId: null,
         aggroExpiresTick: 0,
-        backdoorProtected: true
-      });
-      this.structures.push({
-        id: this.allocId(),
-        kind: 'structure',
-        structureKind: 'engine',
-        team,
-        x: ENGINE_POS[team].x,
-        y: ENGINE_POS[team].y,
-        radius: ENGINE_RADIUS,
-        hp: ENGINE_MAX_HP,
-        maxHp: ENGINE_MAX_HP,
-        alive: true,
-        locked: true,
-        range: 0,
-        nextShotTick: 0,
-        targetId: null,
-        aggroHeroId: null,
-        aggroExpiresTick: 0,
-        backdoorProtected: true
+        consecutiveChampHits: 0,
+        markedByEzrealWOwnerId: null,
+        markedByEzrealWTicks: 0
       });
     }
 
-    // Heroes (slots 0 and 1, stable IDs 5..6)
-    for (const slot of [0, 1] as const) {
-      const cfg = this.slots[slot];
-      const spec = HERO_SPECS[cfg.hero];
-      const sp = TEAM_SPAWN[cfg.team];
-      const dir = cfg.team === 'west' ? 1 : -1;
-      const hero: HeroEntity = {
+    // 2. Jungle camps (initially dormant until spawn tick)
+    if (!this.disableJungle) {
+      for (const c of JUNGLE_CAMPS) {
+        const spawnTick =
+          c.campKind === 'dragon'
+            ? DRAGON_FIRST_TICK
+            : c.campKind === 'baron'
+              ? BARON_FIRST_TICK
+              : CAMP_FIRST_TICK;
+        this.monsters.push({
+          id: this.allocId(),
+          kind: 'monster',
+          campId: c.campId,
+          campKind: c.campKind,
+          teamSide: c.teamSide,
+          homeX: c.x,
+          homeY: c.y,
+          x: c.x,
+          y: c.y,
+          facingX: 0,
+          facingY: 1,
+          radius: c.radius,
+          hp: c.maxHp,
+          maxHp: c.maxHp,
+          damage: c.damage,
+          armor: c.armor,
+          alive: false,
+          respawnTick: spawnTick,
+          aggroTargetId: null,
+          nextAttackReadyTick: 0,
+          cc: emptyCC(),
+          markedByLeeQOwnerId: null,
+          markedByLeeQTicks: 0,
+          markedByEzrealWOwnerId: null,
+          markedByEzrealWTicks: 0,
+          markedByLuxPOwnerId: null,
+          markedByLuxPTicks: 0
+        });
+      }
+    }
+
+    // 3. Champions (10 slots: 0..4 Blue, 5..9 Red)
+    const offsets = [
+      { dx: -110, dy: -110 },
+      { dx: 0, dy: -120 },
+      { dx: 110, dy: -110 },
+      { dx: -110, dy: 90 },
+      { dx: 110, dy: 90 }
+    ];
+    for (let slot = 0; slot < this.slots.length; slot++) {
+      const cfg = this.slots[slot]!;
+      const spec = CHAMPION_SPECS[cfg.champion];
+      const f = getTeamFountain(cfg.team);
+      const off = offsets[slot % 5]!;
+      const pos = resolveTerrainWallSlide(f.x + off.dx, f.y + off.dy, HERO_RADIUS);
+      const stats = this.computeStats(cfg.champion, 1, [null, null, null, null, null, null], cfg.team, 0, 0, 0);
+
+      const champ: ChampionEntity = {
         id: this.allocId(),
-        kind: 'hero',
+        kind: 'champion',
         slot,
         team: cfg.team,
-        hero: cfg.hero,
+        role: cfg.role,
+        champion: cfg.champion,
         isBot: cfg.isBot,
-        x: sp.x,
-        y: sp.y,
-        vx: 0,
-        vy: 0,
-        facingX: dir,
-        facingY: 0,
+        playerName: cfg.playerName ?? spec.name,
+        x: pos.x,
+        y: pos.y,
+        facingX: cfg.team === 'blue' ? 0.707 : -0.707,
+        facingY: cfg.team === 'blue' ? -0.707 : 0.707,
         radius: HERO_RADIUS,
-        hp: spec.maxHp,
-        maxHp: spec.maxHp,
-        armor: spec.armor,
+        level: 1,
+        xp: 0,
+        skillPoints: 1,
+        ranks: { q: 0, w: 0, e: 0, r: 0 },
+        hp: stats.maxHp,
+        maxHp: stats.maxHp,
+        resource: stats.maxResource,
+        maxResource: stats.maxResource,
+        resourceType: spec.resourceType,
         shield: 0,
+        shieldTicks: 0,
+        stats,
         alive: true,
         respawnTick: 0,
         kills: 0,
         deaths: 0,
-        lastHits: 0,
-        scrap: 0,
-        upgrades: 0,
-        damageDealt: 0,
-        qCooldown: 0,
-        wCooldown: 0,
+        assists: 0,
+        cs: 0,
+        gold: STARTING_GOLD,
+        items: [null, null, null, null, null, null],
+        spellD: cfg.spellD,
+        spellF: cfg.spellF,
+        cd: { q: 0, w: 0, e: 0, r: 0, d: 0, f: 0, ward: 0 },
         nextAttackReadyTick: 0,
-        slowPct: 0,
-        slowTicksLeft: 0,
-        healAccum: 0,
-        revealTicksLeft: 0,
+        pendingAttack: null,
+        activeDash: null,
+        cc: emptyCC(),
+        recallEndTick: null,
         order: 'idle',
         waypoints: [],
         targetId: null,
-        moveGoalX: sp.x,
-        moveGoalY: sp.y,
-        queuedMove: null,
-        pendingAttack: null,
-        pendingCast: null,
-        activeSlide: null,
-        dryDockZoneId: null,
-        inActiveTide: false
+        moveGoalX: pos.x,
+        moveGoalY: pos.y,
+        revealTicksLeft: 0,
+        lastDamagedByChampTick: -9999,
+        lastDamagers: [],
+        multiKillCount: 0,
+        lastKillTick: -9999,
+        blueBuffTicks: 0,
+        redBuffTicks: 0,
+        baronBuffTicks: 0,
+        igniteTicks: 0,
+        igniteSourceId: null,
+        igniteDps: 0,
+        armorShredPct: 0,
+        armorShredTicks: 0,
+        garenQBuffTicks: 0,
+        garenQMsTicks: 0,
+        garenWTicks: 0,
+        garenESpinTicks: 0,
+        garenETickAccum: 0,
+        leeFlurryStacks: 0,
+        leeQMarkTargetId: null,
+        leeQMarkTicks: 0,
+        leeWOmniTicks: 0,
+        ahriPassiveCount: 0,
+        ahriWMsTicks: 0,
+        ahriRCharges: 0,
+        ahriRWindowTicks: 0,
+        ezrealPassiveStacks: 0,
+        ezrealPassiveTicks: 0,
+        ezrealWMarkTargetId: null,
+        luxEMarkActiveZoneId: null,
+        markedByLeeQOwnerId: null,
+        markedByLeeQTicks: 0,
+        markedByEzrealWOwnerId: null,
+        markedByEzrealWTicks: 0,
+        markedByLuxPOwnerId: null,
+        markedByLuxPTicks: 0
       };
-      this.heroes.push(hero);
-
+      this.champions.push(champ);
       if (cfg.isBot) {
         this.enableBotForSlot(slot);
       }
     }
+
+    this.recomputeInvulnerability();
   }
 
   public enableBotForSlot(slot: SlotId): void {
-    const hero = this.heroes.find((h) => h.slot === slot);
-    if (!hero) return;
-    hero.isBot = true;
-    this.slots[slot].isBot = true;
-    if (!this.botControllers[slot]) {
-      const offset = this.botRng.nextInt(6);
-      this.botControllers[slot] = new BotController(slot, hero.team, hero.hero, offset, this.botRng.nextUint32());
+    const ch = this.champions.find((c) => c.slot === slot);
+    if (!ch) return;
+    ch.isBot = true;
+    const cfg = this.slots[slot];
+    if (cfg) cfg.isBot = true;
+    if (!this.bots.has(slot)) {
+      this.bots.set(slot, new RiftBotAI(slot, ch.team, ch.role, ch.champion, this.rng.nextInt(10)));
     }
   }
 
+  public getChampionBySlot(slot: SlotId): ChampionEntity {
+    const ch = this.champions.find((c) => c.slot === slot);
+    if (!ch) throw new Error(`Missing champion for slot ${slot}`);
+    return ch;
+  }
+
   public queueCommand(cmd: PlayerCommand, assignedTick: number = this.tick): void {
-    this.pendingCommands.push({
-      ...cmd,
-      tick: Math.max(this.tick, assignedTick)
-    });
+    this.pendingCommands.push({ ...cmd, tick: Math.max(this.tick, assignedTick) });
   }
 
-  public getTideState(atTick: number = this.tick): {
-    activeTide: TideStrip;
-    nextTide: TideStrip;
-    telegraph: boolean;
-    switchInTicks: number;
-  } {
-    const phase = Math.floor(atTick / TIDE_SWITCH_TICKS);
-    const activeTide: TideStrip = phase % 2 === 0 ? 'north' : 'south';
-    const nextTide: TideStrip = activeTide === 'north' ? 'south' : 'north';
-    const intoPhase = atTick % TIDE_SWITCH_TICKS;
-    const switchInTicks = TIDE_SWITCH_TICKS - intoPhase;
-    const telegraph = switchInTicks <= TIDE_TELEGRAPH_TICKS;
-    return { activeTide, nextTide, telegraph, switchInTicks };
-  }
-
-  public getHeroBySlot(slot: SlotId): HeroEntity {
-    const h = this.heroes.find((x) => x.slot === slot);
-    if (!h) throw new Error(`Missing hero for slot ${slot}`);
-    return h;
-  }
-
-  public getHeroByTeam(team: Team): HeroEntity | undefined {
-    return this.heroes.find((h) => h.team === team);
-  }
-
-  public getStructure(team: Team, kind: 'tower' | 'engine'): StructureEntity {
-    const s = this.structures.find((x) => x.team === team && x.structureKind === kind);
-    if (!s) throw new Error(`Missing ${team} ${kind}`);
-    return s;
-  }
-
-  private findUnitById(id: number): AnyUnit | undefined {
-    for (const h of this.heroes) if (h.id === id) return h;
+  private findUnit(id: number): AnyUnit | undefined {
+    for (const c of this.champions) if (c.id === id) return c;
     for (const m of this.minions) if (m.id === id) return m;
     for (const s of this.structures) if (s.id === id) return s;
+    for (const mo of this.monsters) if (mo.id === id) return mo;
     return undefined;
   }
 
-  /** Advance simulation by exactly one 30 Hz tick. */
+  public computeStats(
+    champion: ChampionId,
+    level: number,
+    items: (string | null)[],
+    team: Team,
+    baronTicks: number,
+    ezrealPassiveStacks: number,
+    leeFlurryStacks: number
+  ): ComputedStats {
+    const spec = CHAMPION_SPECS[champion];
+    const lvlBonus = Math.max(0, level - 1);
+    const dragons = team === 'blue' ? this.blueDragons : this.redDragons;
+    const dragonMult = 1 + dragons * 0.06;
+
+    let maxHp = spec.baseHp + spec.hpPerLevel * lvlBonus;
+    let maxResource = spec.baseResource + spec.resourcePerLevel * lvlBonus;
+    let ad = spec.baseAd + spec.adPerLevel * lvlBonus;
+    let ap = 0;
+    let armor = spec.baseArmor + spec.armorPerLevel * lvlBonus;
+    let mr = spec.baseMr + spec.mrPerLevel * lvlBonus;
+    let bonusAs = spec.asPerLevel * lvlBonus;
+    let moveSpeed = spec.moveSpeed;
+    let abilityHaste = dragons * 5;
+    let critChance = 0;
+    let lifeSteal = 0;
+
+    for (const id of items) {
+      if (!id) continue;
+      const item = ITEM_BY_ID[id];
+      if (!item) continue;
+      const st = item.stats;
+      if (st.hp) maxHp += st.hp;
+      if (st.mana && spec.resourceType === 'mana') maxResource += st.mana;
+      if (st.ad) ad += st.ad;
+      if (st.ap) ap += st.ap;
+      if (st.armor) armor += st.armor;
+      if (st.mr) mr += st.mr;
+      if (st.attackSpeed) bonusAs += st.attackSpeed;
+      if (st.moveSpeed) moveSpeed += st.moveSpeed;
+      if (st.abilityHaste) abilityHaste += st.abilityHaste;
+      if (st.critChance) critChance += st.critChance;
+      if (st.lifeSteal) lifeSteal += st.lifeSteal;
+    }
+
+    if (baronTicks > 0) {
+      ad += 32;
+      ap += 48;
+    }
+    if (ezrealPassiveStacks > 0) bonusAs += ezrealPassiveStacks * 0.1;
+    if (leeFlurryStacks > 0) bonusAs += 0.4;
+
+    return {
+      maxHp: Math.round(maxHp),
+      maxResource: Math.round(maxResource),
+      ad: Math.round(ad * dragonMult),
+      ap: Math.round(ap * dragonMult),
+      armor: Math.round(armor * (1 + dragons * 0.05)),
+      mr: Math.round(mr * (1 + dragons * 0.05)),
+      attackSpeed: Math.min(2.5, spec.baseAs * (1 + bonusAs)),
+      moveSpeed: Math.round(moveSpeed * (1 + dragons * 0.03)),
+      abilityHaste,
+      critChance: Math.min(1, critChance),
+      lifeSteal: Math.min(0.4, lifeSteal)
+    };
+  }
+
+  public refreshChampionStats(ch: ChampionEntity): void {
+    const prevMaxHp = ch.maxHp;
+    const prevMaxRes = ch.maxResource;
+    ch.stats = this.computeStats(
+      ch.champion,
+      ch.level,
+      ch.items,
+      ch.team,
+      ch.baronBuffTicks,
+      ch.ezrealPassiveStacks,
+      ch.leeFlurryStacks
+    );
+    ch.maxHp = ch.stats.maxHp;
+    ch.maxResource = ch.stats.maxResource;
+    if (ch.alive) {
+      if (ch.maxHp > prevMaxHp) ch.hp = Math.min(ch.maxHp, ch.hp + (ch.maxHp - prevMaxHp));
+      else ch.hp = Math.min(ch.maxHp, ch.hp);
+      if (ch.maxResource > prevMaxRes) ch.resource = Math.min(ch.maxResource, ch.resource + (ch.maxResource - prevMaxRes));
+      else ch.resource = Math.min(ch.maxResource, ch.resource);
+    }
+  }
+
+  private recomputeInvulnerability(): void {
+    for (const team of ['blue', 'red'] as const) {
+      const lanes: Lane[] = ['top', 'mid', 'bot'];
+      let anyInhibDown = false;
+      for (const lane of lanes) {
+        const outer = this.structures.find((s) => s.team === team && s.lane === lane && s.tier === 'outer');
+        const inner = this.structures.find((s) => s.team === team && s.lane === lane && s.tier === 'inner');
+        const inhibT = this.structures.find((s) => s.team === team && s.lane === lane && s.tier === 'inhib_turret');
+        const inhib = this.structures.find((s) => s.team === team && s.lane === lane && s.structureKind === 'inhibitor');
+
+        if (outer) outer.invulnerable = false;
+        if (inner) inner.invulnerable = Boolean(outer?.alive);
+        if (inhibT) inhibT.invulnerable = Boolean(inner?.alive);
+        if (inhib) {
+          inhib.invulnerable = Boolean(inhibT?.alive);
+          if (!inhib.alive) anyInhibDown = true;
+        }
+      }
+
+      const nexusTurrets = this.structures.filter((s) => s.team === team && s.tier === 'nexus_turret');
+      const anyNexusTurretAlive = nexusTurrets.some((t) => t.alive);
+      for (const nt of nexusTurrets) nt.invulnerable = !anyInhibDown;
+
+      const nexus = this.structures.find((s) => s.team === team && s.structureKind === 'nexus');
+      if (nexus) nexus.invulnerable = anyNexusTurretAlive;
+    }
+  }
+
   public step(): SimEvent[] {
     if (this.matchResult !== 'ongoing') {
       this.lastTickEvents = [];
@@ -353,1155 +548,1828 @@ export class Simulation {
 
     const events: SimEvent[] = [];
 
-    // -------------------------------------------------------------------------
-    // Phase 1: Expire effects, cooldowns, spawn waves, respawns, fountain, tide
-    // -------------------------------------------------------------------------
-    const tide = this.getTideState(this.tick);
-    const activeTideRect = TIDE_LANES[tide.activeTide];
+    // 1. Update global buffs, passive gold, timers, spawns, fountain, CC
+    if (this.blueBaronTicks > 0) this.blueBaronTicks--;
+    if (this.redBaronTicks > 0) this.redBaronTicks--;
 
-    for (const h of this.heroes) {
-      if (h.qCooldown > 0) h.qCooldown--;
-      if (h.wCooldown > 0) h.wCooldown--;
-      if (h.slowTicksLeft > 0) {
-        h.slowTicksLeft--;
-        if (h.slowTicksLeft === 0) h.slowPct = 0;
-      }
-      if (h.revealTicksLeft > 0) h.revealTicksLeft--;
-
-      if (!h.alive && this.tick >= h.respawnTick) {
-        this.respawnHero(h, events);
-      }
-
-      if (h.alive) {
-        h.inActiveTide = pointInRect(h.x, h.y, activeTideRect);
-
-        // Spawn fountain heal (10% maxHP/s within 220u of spawn)
-        const sp = TEAM_SPAWN[h.team];
-        if (distSq(h.x, h.y, sp.x, sp.y) <= SPAWN_HEAL_RADIUS * SPAWN_HEAL_RADIUS && h.hp < h.maxHp) {
-          h.healAccum += h.maxHp * SPAWN_HEAL_PER_SEC_PCT;
-          const healAmt = Math.floor(h.healAccum / SPAWN_HEAL_ACCUM_THRESHOLD);
-          if (healAmt > 0) {
-            h.healAccum -= healAmt * SPAWN_HEAL_ACCUM_THRESHOLD;
-            h.hp = Math.min(h.maxHp, h.hp + healAmt);
-          }
-        } else {
-          h.healAccum = 0;
-        }
+    if (this.tick > 0 && this.tick % TICK_RATE === 0) {
+      for (const ch of this.champions) {
+        ch.gold += PASSIVE_GOLD_PER_SEC;
       }
     }
 
-    for (const m of this.minions) {
-      if (!m.alive) continue;
-      if (m.slowTicksLeft > 0) {
-        m.slowTicksLeft--;
-        if (m.slowTicksLeft === 0) m.slowPct = 0;
-      }
-      if (m.revealTicksLeft > 0) m.revealTicksLeft--;
+    this.updateChampionTimersAndPassives(events);
+    this.updateStructuresTimers();
+    this.updateMonsterSpawnsAndTimers(events);
+
+    // Minion waves
+    if (!this.disableWaves && this.tick >= WAVE_FIRST_TICK && (this.tick - WAVE_FIRST_TICK) % WAVE_INTERVAL_TICKS === 0) {
+      this.spawnAllWaves();
     }
 
-    // Expire Dry Dock zones & check leave-ring condition
+    // Expire wards, zones, pings
+    this.wards = this.wards.filter((w) => w.alive && this.tick < w.expiresTick);
+    this.pings = this.pings.filter((p) => this.tick < p.expiresTick);
+
     this.zones = this.zones.filter((z) => {
-      const owner = this.heroes.find((h) => h.id === z.ownerId);
-      const expired = this.tick >= z.expiresTick;
-      const ownerLeft =
-        !owner || !owner.alive || distSq(owner.x, owner.y, z.x, z.y) > z.radius * z.radius;
-      if (expired || ownerLeft) {
-        if (owner && owner.dryDockZoneId === z.id) {
-          owner.dryDockZoneId = null;
-          owner.shield = 0;
-        }
-        return false;
+      if (this.tick < z.expiresTick) return true;
+      if (z.kind === 'lux_e') {
+        this.detonateLuxE(z, events);
       }
-      return true;
+      return false;
     });
 
-    // Expire tower aggro & update backdoor status
-    for (const s of this.structures) {
-      if (!s.alive) continue;
-      if (s.aggroHeroId !== null) {
-        const ag = this.heroes.find((h) => h.id === s.aggroHeroId);
-        if (
-          this.tick >= s.aggroExpiresTick ||
-          !ag ||
-          !ag.alive ||
-          distSq(s.x, s.y, ag.x, ag.y) > s.range * s.range
-        ) {
-          s.aggroHeroId = null;
-          s.aggroExpiresTick = 0;
-        }
-      }
-      s.backdoorProtected = !this.hasAttackingMinionNear(s);
-    }
+    // Fire pending beams (Lux R / Ezreal R)
+    this.processPendingBeams(events);
 
-    // Spawn minion waves at tick 240 and every 720 ticks
-    if (this.tick >= WAVE_FIRST_TICK && (this.tick - WAVE_FIRST_TICK) % WAVE_INTERVAL_TICKS === 0) {
-      for (const team of ['west', 'east'] as const) {
-        if (!this.disableWaveSpawner[team]) {
-          this.spawnWave(team);
-        }
-      }
-    }
-
-    // -------------------------------------------------------------------------
-    // Phase 2: Collect player & bot commands, sort deterministically, validate
-    // -------------------------------------------------------------------------
+    // 2. Collect bot + player commands
     if (!this.disableBots) {
-      for (const slot of [0, 1] as const) {
-        const bot = this.botControllers[slot];
+      for (const ch of this.champions) {
+        if (!ch.isBot) continue;
+        const bot = this.bots.get(ch.slot);
         if (!bot) continue;
-        const hero = this.getHeroBySlot(slot);
-        if (!hero.isBot) continue;
-        if ((this.tick - bot.decisionOffset + 6) % 6 === 0) {
-          const obs = this.getTeamView(hero.team);
-          const cmd = bot.decide(obs, this.tick);
-          if (cmd) {
-            this.pendingCommands.push({ ...cmd, tick: this.tick });
-          }
+        if ((this.tick + ch.slot) % 10 === 0) {
+          const snap = this.getTeamSnapshot(ch.team, false);
+          const cmds = bot.decide(snap, this.tick);
+          for (const c of cmds) this.pendingCommands.push({ ...c, tick: this.tick });
         }
       }
     }
 
-    const dueCommands: ScheduledCommand[] = [];
-    const futureCommands: ScheduledCommand[] = [];
+    const due: ScheduledCommand[] = [];
+    const future: ScheduledCommand[] = [];
     for (const c of this.pendingCommands) {
-      if (c.tick <= this.tick) dueCommands.push(c);
-      else futureCommands.push(c);
+      if (c.tick <= this.tick) due.push(c);
+      else future.push(c);
     }
-    this.pendingCommands = futureCommands;
+    this.pendingCommands = future;
+    due.sort((a, b) => a.tick - b.tick || a.slot - b.slot || a.seq - b.seq);
 
-    dueCommands.sort((a, b) => {
-      if (a.tick !== b.tick) return a.tick - b.tick;
-      if (a.slot !== b.slot) return a.slot - b.slot;
-      return a.seq - b.seq;
-    });
-
-    for (const cmd of dueCommands) {
-      if (cmd.seq <= this.lastSeq[cmd.slot]) continue;
+    for (const cmd of due) {
+      const prev = this.lastSeq[cmd.slot] ?? -1;
+      if (cmd.seq <= prev) continue;
       this.lastSeq[cmd.slot] = cmd.seq;
-      const accepted = this.applyCommand(cmd, events);
-      if (accepted) {
-        this.replayCommands.push({
-          tick: this.tick,
-          slot: cmd.slot,
-          seq: cmd.seq,
-          intent: cmd.intent,
-          ...(cmd.x !== undefined ? { x: quantize(cmd.x) } : {}),
-          ...(cmd.y !== undefined ? { y: quantize(cmd.y) } : {}),
-          ...(cmd.targetId !== undefined ? { targetId: cmd.targetId } : {})
-        });
-      }
+      this.applyCommand(cmd, events);
     }
 
-    // -------------------------------------------------------------------------
-    // Phase 3: Movement, release attacks/casts, projectiles, hits, deaths, end
-    // -------------------------------------------------------------------------
-    this.updateHeroesMovementAndActions(activeTideRect, events);
-    this.updateMinionsMovementAndAttacks(events);
-    this.updateTowers(events);
+    // 3. Move & act
+    this.updateChampions(events);
+    this.updateMinions(events);
+    this.updateTurrets(events);
+    this.updateMonsters(events);
     this.updateProjectiles(events);
-    this.cleanupDeadAndCheckMatchEnd(events);
+    this.cleanupAndCheckEnd(events);
 
-    // -------------------------------------------------------------------------
-    // Phase 4: Record replay checkpoint every 30 ticks, finalize events
-    // -------------------------------------------------------------------------
     this.lastTickEvents = events;
-    const completedTick = this.tick;
     this.tick++;
-    if (completedTick % 30 === 0 || this.matchResult !== 'ongoing') {
-      this.replayCheckpoints.push({
-        tick: completedTick,
-        hash: this.computeCanonicalHash()
-      });
-    }
-
     return events;
   }
 
-  private respawnHero(h: HeroEntity, events: SimEvent[]): void {
-    const sp = TEAM_SPAWN[h.team];
-    h.alive = true;
-    h.x = sp.x;
-    h.y = sp.y;
-    h.vx = 0;
-    h.vy = 0;
-    h.facingX = h.team === 'west' ? 1 : -1;
-    h.facingY = 0;
-    h.hp = h.maxHp;
-    h.shield = 0;
-    h.slowPct = 0;
-    h.slowTicksLeft = 0;
-    h.healAccum = 0;
-    h.revealTicksLeft = 0;
-    h.order = 'idle';
-    h.waypoints = [];
-    h.targetId = null;
-    h.moveGoalX = sp.x;
-    h.moveGoalY = sp.y;
-    h.queuedMove = null;
-    h.pendingAttack = null;
-    h.pendingCast = null;
-    h.activeSlide = null;
-    h.dryDockZoneId = null;
-    events.push({
-      type: 'respawn',
-      tick: this.tick,
-      heroId: h.id,
-      team: h.team,
-      x: h.x,
-      y: h.y
-    });
-  }
-
-  private spawnWave(team: Team): void {
-    const base = WAVE_SPAWN_POS[team];
-    const dir = team === 'west' ? 1 : -1;
-    const kinds: Array<'melee' | 'ranged'> = ['melee', 'melee', 'melee', 'ranged', 'ranged'];
-    for (let i = 0; i < kinds.length; i++) {
-      const k = kinds[i]!;
-      const spec = k === 'melee' ? MELEE_MINION_SPEC : RANGED_MINION_SPEC;
-      this.minions.push({
-        id: this.allocId(),
-        kind: 'minion',
-        minionKind: k,
-        team,
-        x: base.x - dir * i * WAVE_SPACING,
-        y: base.y,
-        facingX: dir,
-        facingY: 0,
-        radius: spec.radius,
-        hp: spec.maxHp,
-        maxHp: spec.maxHp,
-        damage: spec.damage,
-        reach: spec.reach,
-        alive: true,
-        targetId: null,
-        nextAttackReadyTick: 0,
-        pendingAttack: null,
-        slowPct: 0,
-        slowTicksLeft: 0,
-        revealTicksLeft: 0
-      });
+  private tickCC(cc: CCState): void {
+    if (cc.stunTicks > 0) cc.stunTicks--;
+    if (cc.rootTicks > 0) cc.rootTicks--;
+    if (cc.silenceTicks > 0) cc.silenceTicks--;
+    if (cc.airborneTicks > 0) cc.airborneTicks--;
+    if (cc.charmTicks > 0) {
+      cc.charmTicks--;
+      if (cc.charmTicks === 0) cc.charmSourceId = null;
     }
-    this.waveSpawnsCount[team]++;
+    if (cc.slowTicks > 0) {
+      cc.slowTicks--;
+      if (cc.slowTicks === 0) cc.slowPct = 0;
+    }
   }
 
-  private hasAttackingMinionNear(structure: StructureEntity): boolean {
-    const atkTeam = oppositeTeam(structure.team);
-    const r2 = STRUCTURE_BACKDOOR_RANGE * STRUCTURE_BACKDOOR_RANGE;
-    for (const m of this.minions) {
-      if (m.alive && m.team === atkTeam && distSq(m.x, m.y, structure.x, structure.y) <= r2) {
-        return true;
+  private updateChampionTimersAndPassives(events: SimEvent[]): void {
+    for (const ch of this.champions) {
+      for (const k of ['q', 'w', 'e', 'r', 'd', 'f', 'ward'] as const) {
+        if (ch.cd[k] > 0) ch.cd[k]--;
+      }
+
+      if (!ch.alive) {
+        if (this.tick >= ch.respawnTick) {
+          const f = getTeamFountain(ch.team);
+          const pos = resolveTerrainWallSlide(f.x + (ch.slot % 5 - 2) * 40, f.y, ch.radius);
+          ch.alive = true;
+          ch.x = pos.x;
+          ch.y = pos.y;
+          ch.hp = ch.maxHp;
+          ch.resource = ch.maxResource;
+          ch.shield = 0;
+          ch.cc = emptyCC();
+          ch.order = 'idle';
+          ch.waypoints = [];
+          ch.pendingAttack = null;
+          ch.activeDash = null;
+          ch.recallEndTick = null;
+        }
+        continue;
+      }
+
+      this.tickCC(ch.cc);
+      if (ch.revealTicksLeft > 0) ch.revealTicksLeft--;
+      if (ch.shieldTicks > 0) {
+        ch.shieldTicks--;
+        if (ch.shieldTicks === 0) ch.shield = 0;
+      }
+      if (ch.blueBuffTicks > 0) ch.blueBuffTicks--;
+      if (ch.redBuffTicks > 0) ch.redBuffTicks--;
+      if (ch.baronBuffTicks > 0) {
+        ch.baronBuffTicks--;
+        if (ch.baronBuffTicks === 0) this.refreshChampionStats(ch);
+      }
+      if (ch.armorShredTicks > 0) {
+        ch.armorShredTicks--;
+        if (ch.armorShredTicks === 0) ch.armorShredPct = 0;
+      }
+      if (ch.garenQBuffTicks > 0) ch.garenQBuffTicks--;
+      if (ch.garenQMsTicks > 0) ch.garenQMsTicks--;
+      if (ch.garenWTicks > 0) ch.garenWTicks--;
+      if (ch.leeWOmniTicks > 0) ch.leeWOmniTicks--;
+      if (ch.leeQMarkTicks > 0) {
+        ch.leeQMarkTicks--;
+        if (ch.leeQMarkTicks === 0) ch.leeQMarkTargetId = null;
+      }
+      if (ch.ahriWMsTicks > 0) ch.ahriWMsTicks--;
+      if (ch.ahriRWindowTicks > 0) {
+        ch.ahriRWindowTicks--;
+        if (ch.ahriRWindowTicks === 0) ch.ahriRCharges = 0;
+      }
+      if (ch.ezrealPassiveTicks > 0) {
+        ch.ezrealPassiveTicks--;
+        if (ch.ezrealPassiveTicks === 0) {
+          ch.ezrealPassiveStacks = 0;
+          this.refreshChampionStats(ch);
+        }
+      }
+      if (ch.markedByLeeQTicks > 0) {
+        ch.markedByLeeQTicks--;
+        if (ch.markedByLeeQTicks === 0) ch.markedByLeeQOwnerId = null;
+      }
+      if (ch.markedByEzrealWTicks > 0) {
+        ch.markedByEzrealWTicks--;
+        if (ch.markedByEzrealWTicks === 0) ch.markedByEzrealWOwnerId = null;
+      }
+      if (ch.markedByLuxPTicks > 0) {
+        ch.markedByLuxPTicks--;
+        if (ch.markedByLuxPTicks === 0) ch.markedByLuxPOwnerId = null;
+      }
+
+      // Garen passive: Perseverance (+3% max HP/s after 6s out of combat)
+      if (ch.champion === 'garen' && this.tick - ch.lastDamagedByChampTick > 6 * TICK_RATE && ch.hp < ch.maxHp) {
+        if (this.tick % 15 === 0) {
+          ch.hp = Math.min(ch.maxHp, ch.hp + Math.round(ch.maxHp * 0.015));
+        }
+      }
+
+      // Resource regen
+      if (ch.resourceType === 'mana' && ch.resource < ch.maxResource) {
+        const regen = ch.blueBuffTicks > 0 ? 1.8 : 0.35;
+        ch.resource = Math.min(ch.maxResource, ch.resource + regen);
+      } else if (ch.resourceType === 'energy' && ch.resource < ch.maxResource) {
+        const regen = ch.blueBuffTicks > 0 ? 0.65 : 0.35;
+        ch.resource = Math.min(ch.maxResource, ch.resource + regen);
+      }
+
+      // Ignite DoT
+      if (ch.igniteTicks > 0) {
+        ch.igniteTicks--;
+        if (ch.igniteTicks % 30 === 0 && ch.igniteSourceId !== null) {
+          const src = this.champions.find((x) => x.id === ch.igniteSourceId);
+          this.applyDamage(ch.igniteSourceId, src?.team ?? oppositeTeam(ch.team), ch, ch.igniteDps, 'true', false, false, events);
+        }
+      }
+
+      // Fountain heal
+      const f = getTeamFountain(ch.team);
+      if (distSq(ch.x, ch.y, f.x, f.y) <= FOUNTAIN_RADIUS * FOUNTAIN_RADIUS) {
+        if (this.tick % 10 === 0) {
+          const heal = Math.round((ch.maxHp * FOUNTAIN_HEAL_PCT_PER_SEC) / 3);
+          ch.hp = Math.min(ch.maxHp, ch.hp + heal);
+          if (ch.maxResource > 0) ch.resource = Math.min(ch.maxResource, ch.resource + Math.round(ch.maxResource * 0.06));
+        }
+      }
+
+      // Recall completion
+      if (ch.recallEndTick !== null && this.tick >= ch.recallEndTick) {
+        ch.recallEndTick = null;
+        ch.x = f.x;
+        ch.y = f.y;
+        ch.order = 'idle';
+        ch.waypoints = [];
+        ch.pendingAttack = null;
+      }
+
+      // Garen E spin damage ticks (every 10 ticks = 0.33s)
+      if (ch.champion === 'garen' && ch.garenESpinTicks > 0) {
+        ch.garenESpinTicks--;
+        ch.garenETickAccum++;
+        if (ch.garenETickAccum >= 10) {
+          ch.garenETickAccum = 0;
+          const rank = Math.max(1, ch.ranks.e);
+          const raw = 12 + rank * 8 + ch.stats.ad * 0.32;
+          const hitAny = (u: AnyUnit) => {
+            if (!u.alive || (u.kind !== 'monster' && u.team === ch.team) || u.kind === 'structure') return;
+            if (dist(ch.x, ch.y, u.x, u.y) <= 210 + u.radius) {
+              this.applyDamage(ch.id, ch.team, u, raw, 'physical', true, false, events);
+              if (u.kind === 'champion' && u.alive) {
+                u.armorShredPct = Math.min(0.25, u.armorShredPct + 0.04);
+                u.armorShredTicks = 120;
+              }
+            }
+          };
+          for (const e of this.champions) hitAny(e);
+          for (const m of this.minions) hitAny(m);
+          for (const mo of this.monsters) if (mo.alive) hitAny(mo);
+        }
       }
     }
-    return false;
   }
 
-  private isConcealedFrom(unit: HeroEntity | MinionEntity, observerTeam: Team): boolean {
-    if (unit.team === observerTeam) return false;
-    if (!pointInRect(unit.x, unit.y, MIST_PATCH)) return false;
-    if (unit.revealTicksLeft > 0) return false;
-    const r2 = MIST_REVEAL_DIST * MIST_REVEAL_DIST;
-    for (const h of this.heroes) {
-      if (h.alive && h.team === observerTeam) {
-        if (pointInRect(h.x, h.y, MIST_PATCH)) return false;
-        if (distSq(h.x, h.y, unit.x, unit.y) <= r2) return false;
+  private updateStructuresTimers(): void {
+    let changed = false;
+    for (const s of this.structures) {
+      if (s.markedByEzrealWTicks > 0) {
+        s.markedByEzrealWTicks--;
+        if (s.markedByEzrealWTicks === 0) s.markedByEzrealWOwnerId = null;
+      }
+      if (!s.alive && s.structureKind === 'inhibitor' && this.tick >= s.respawnTick) {
+        s.alive = true;
+        s.hp = s.maxHp;
+        changed = true;
+      }
+      if (s.alive && s.aggroChampId !== null && this.tick >= s.aggroExpiresTick) {
+        s.aggroChampId = null;
       }
     }
-    return true;
+    if (changed) this.recomputeInvulnerability();
   }
 
-  private canHeroSeeTarget(hero: HeroEntity, target: AnyUnit): boolean {
-    if (!target.alive) return false;
-    if (target.kind === 'structure') return true;
-    return !this.isConcealedFrom(target, hero.team);
+  private updateMonsterSpawnsAndTimers(_events: SimEvent[]): void {
+    for (const mo of this.monsters) {
+      if (!mo.alive && this.tick >= mo.respawnTick) {
+        mo.alive = true;
+        mo.hp = mo.maxHp;
+        mo.x = mo.homeX;
+        mo.y = mo.homeY;
+        mo.aggroTargetId = null;
+        mo.cc = emptyCC();
+      } else if (mo.alive) {
+        this.tickCC(mo.cc);
+        if (mo.markedByLeeQTicks > 0) {
+          mo.markedByLeeQTicks--;
+          if (mo.markedByLeeQTicks === 0) mo.markedByLeeQOwnerId = null;
+        }
+        if (mo.markedByEzrealWTicks > 0) {
+          mo.markedByEzrealWTicks--;
+          if (mo.markedByEzrealWTicks === 0) mo.markedByEzrealWOwnerId = null;
+        }
+        if (mo.markedByLuxPTicks > 0) {
+          mo.markedByLuxPTicks--;
+          if (mo.markedByLuxPTicks === 0) mo.markedByLuxPOwnerId = null;
+        }
+      }
+    }
   }
 
-  private isHeroLocked(h: HeroEntity): boolean {
-    return h.pendingCast !== null || h.activeSlide !== null;
-  }
+  private spawnAllWaves(): void {
+    this.waveNumber++;
+    const hasCannon = this.waveNumber % 3 === 0;
+    const lanes: Lane[] = ['top', 'mid', 'bot'];
 
-  private applyCommand(cmd: ScheduledCommand, events: SimEvent[]): boolean {
-    const hero = this.heroes.find((h) => h.slot === cmd.slot);
-    if (!hero || !hero.alive) return false;
+    for (const team of ['blue', 'red'] as const) {
+      const oppTeam = oppositeTeam(team);
+      for (const lane of lanes) {
+        const oppInhib = this.structures.find(
+          (s) => s.team === oppTeam && s.lane === lane && s.structureKind === 'inhibitor'
+        );
+        const superSpawn = Boolean(oppInhib && !oppInhib.alive);
+        const wps = LANE_WAYPOINTS[lane];
+        const startPt = team === 'blue' ? wps[0]! : wps[wps.length - 1]!;
+        const nextPt = team === 'blue' ? wps[1]! : wps[wps.length - 2]!;
+        const dx = nextPt.x - startPt.x;
+        const dy = nextPt.y - startPt.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
 
-    const spec = HERO_SPECS[hero.hero];
+        const roster: MinionKind[] = [];
+        if (superSpawn) roster.push('super');
+        roster.push('melee', 'melee', 'melee');
+        if (hasCannon && !superSpawn) roster.push('cannon');
+        roster.push('caster', 'caster', 'caster');
 
-    switch (cmd.intent) {
-      case 'stop': {
-        if (this.isHeroLocked(hero)) {
-          hero.queuedMove = null;
-          return true;
-        }
-        hero.order = 'idle';
-        hero.waypoints = [];
-        hero.targetId = null;
-        hero.pendingAttack = null; // Cancels unreleased windup without resetting nextAttackReadyTick
-        hero.vx = 0;
-        hero.vy = 0;
-        return true;
-      }
+        for (let i = 0; i < roster.length; i++) {
+          const kind = roster[i]!;
+          const maxHp =
+            kind === 'super' ? 1400 : kind === 'cannon' ? 680 : kind === 'melee' ? 420 : 260;
+          const damage =
+            kind === 'super' ? 90 : kind === 'cannon' ? 38 : kind === 'melee' ? 18 : 26;
+          const reach = kind === 'caster' || kind === 'cannon' ? 310 : 120;
+          const radius = kind === 'super' ? 24 : kind === 'cannon' ? 21 : 16;
 
-      case 'move': {
-        const gx = clamp(Number.isFinite(cmd.x) ? cmd.x! : hero.x, hero.radius, WORLD_WIDTH - hero.radius);
-        const gy = clamp(Number.isFinite(cmd.y) ? cmd.y! : hero.y, hero.radius, WORLD_HEIGHT - hero.radius);
-        if (this.isHeroLocked(hero)) {
-          // Keep latest movement order for when lock ends
-          hero.queuedMove = { x: gx, y: gy };
-          return true;
-        }
-        hero.order = 'move';
-        hero.targetId = null;
-        hero.moveGoalX = gx;
-        hero.moveGoalY = gy;
-        hero.waypoints = computeWaypointsAroundReefs(hero.x, hero.y, gx, gy, hero.radius, REEFS);
-        hero.pendingAttack = null; // Cancels unreleased windup without resetting nextAttackReadyTick
-        return true;
-      }
-
-      case 'attack_move': {
-        const gx = clamp(Number.isFinite(cmd.x) ? cmd.x! : hero.x, hero.radius, WORLD_WIDTH - hero.radius);
-        const gy = clamp(Number.isFinite(cmd.y) ? cmd.y! : hero.y, hero.radius, WORLD_HEIGHT - hero.radius);
-        if (this.isHeroLocked(hero)) {
-          hero.queuedMove = { x: gx, y: gy };
-          return true;
-        }
-        hero.order = 'attack_move';
-        hero.targetId = null;
-        hero.moveGoalX = gx;
-        hero.moveGoalY = gy;
-        hero.waypoints = computeWaypointsAroundReefs(hero.x, hero.y, gx, gy, hero.radius, REEFS);
-        return true;
-      }
-
-      case 'attack': {
-        if (cmd.targetId === undefined) return false;
-        const target = this.findUnitById(cmd.targetId);
-        if (!target || !target.alive || target.team === hero.team) return false;
-        if (target.kind === 'structure' && target.locked) return false;
-        if (!this.canHeroSeeTarget(hero, target)) return false;
-        if (this.isHeroLocked(hero)) return false;
-
-        hero.order = 'attack';
-        hero.targetId = target.id;
-        hero.moveGoalX = target.x;
-        hero.moveGoalY = target.y;
-        // Start windup immediately on the accepted tick if in reach and ready
-        if (
-          hero.pendingAttack === null &&
-          this.tick >= hero.nextAttackReadyTick &&
-          dist(hero.x, hero.y, target.x, target.y) <= spec.basic.reach
-        ) {
-          this.startHeroAttackWindup(hero, target);
-        }
-        return true;
-      }
-
-      case 'cast_q': {
-        if (this.isHeroLocked(hero) || hero.qCooldown > 0) return false;
-        const tx = clamp(Number.isFinite(cmd.x) ? cmd.x! : hero.x + hero.facingX, 0, WORLD_WIDTH);
-        const ty = clamp(Number.isFinite(cmd.y) ? cmd.y! : hero.y + hero.facingY, 0, WORLD_HEIGHT);
-        let dx = tx - hero.x;
-        let dy = ty - hero.y;
-        const len = Math.hypot(dx, dy);
-        if (len > 1e-4) {
-          dx /= len;
-          dy /= len;
-        } else {
-          dx = hero.facingX;
-          dy = hero.facingY;
-        }
-        hero.facingX = dx;
-        hero.facingY = dy;
-        hero.pendingAttack = null; // New cast cancels unreleased basic attack
-        hero.order = 'idle';
-        hero.waypoints = [];
-        hero.vx = 0;
-        hero.vy = 0;
-        hero.qCooldown = spec.qCooldownTicks;
-        const windup = hero.hero === 'brin' ? BRIN_Q.windupTicks : SELA_Q.windupTicks;
-        hero.pendingCast = {
-          ability: 'q',
-          startTick: this.tick,
-          releaseTick: this.tick + windup,
-          dirX: quantize(dx),
-          dirY: quantize(dy),
-          targetX: quantize(tx),
-          targetY: quantize(ty)
-        };
-        if (pointInRect(hero.x, hero.y, MIST_PATCH)) {
-          hero.revealTicksLeft = Math.max(hero.revealTicksLeft, MIST_ATTACK_REVEAL_TICKS);
-        }
-        events.push({
-          type: 'ability_cast',
-          tick: this.tick,
-          heroId: hero.id,
-          team: hero.team,
-          ability: 'q',
-          x: hero.x,
-          y: hero.y,
-          dirX: dx,
-          dirY: dy
-        });
-        return true;
-      }
-
-      case 'cast_w': {
-        if (this.isHeroLocked(hero) || hero.wCooldown > 0) return false;
-        if (hero.hero === 'brin') {
-          // Dry Dock: instant ring at Brin's feet, 100 shield while inside, 2s duration
-          hero.pendingAttack = null;
-          hero.wCooldown = spec.wCooldownTicks;
-          // Remove any previous zone owned by Brin
-          if (hero.dryDockZoneId !== null) {
-            this.zones = this.zones.filter((z) => z.id !== hero.dryDockZoneId);
-          }
-          const zone: ZoneEntity = {
+          this.minions.push({
             id: this.allocId(),
-            kind: 'dry_dock',
-            team: hero.team,
-            ownerId: hero.id,
-            x: hero.x,
-            y: hero.y,
-            radius: BRIN_W.radius,
-            shieldAmount: BRIN_W.shield,
-            expiresTick: this.tick + BRIN_W.durationTicks
-          };
-          this.zones.push(zone);
-          hero.dryDockZoneId = zone.id;
-          hero.shield = BRIN_W.shield;
-          if (pointInRect(hero.x, hero.y, MIST_PATCH)) {
-            hero.revealTicksLeft = Math.max(hero.revealTicksLeft, MIST_ATTACK_REVEAL_TICKS);
-          }
-          events.push({
-            type: 'ability_cast',
-            tick: this.tick,
-            heroId: hero.id,
-            team: hero.team,
-            ability: 'w',
-            x: hero.x,
-            y: hero.y,
-            dirX: hero.facingX,
-            dirY: hero.facingY
+            kind: 'minion',
+            minionKind: kind,
+            team,
+            lane,
+            waypointIndex: team === 'blue' ? 1 : wps.length - 2,
+            x: startPt.x - ux * i * 44,
+            y: startPt.y - uy * i * 44,
+            facingX: ux,
+            facingY: uy,
+            radius,
+            hp: maxHp,
+            maxHp,
+            damage,
+            reach,
+            armor: kind === 'super' ? 30 : 0,
+            alive: true,
+            targetId: null,
+            nextAttackReadyTick: 0,
+            pendingAttack: null,
+            cc: emptyCC(),
+            revealTicksLeft: 0,
+            markedByLeeQOwnerId: null,
+            markedByLeeQTicks: 0,
+            markedByLuxPOwnerId: null,
+            markedByLuxPTicks: 0
           });
-          return true;
-        } else {
-          // Sela W: Tack slide up to 210 toward cursor over 6 ticks
-          const tx = clamp(Number.isFinite(cmd.x) ? cmd.x! : hero.x + hero.facingX, 0, WORLD_WIDTH);
-          const ty = clamp(Number.isFinite(cmd.y) ? cmd.y! : hero.y + hero.facingY, 0, WORLD_HEIGHT);
-          let dx = tx - hero.x;
-          let dy = ty - hero.y;
-          const len = Math.hypot(dx, dy);
-          if (len > 1e-4) {
-            dx /= len;
-            dy /= len;
-          } else {
-            dx = hero.facingX;
-            dy = hero.facingY;
-          }
-          hero.facingX = dx;
-          hero.facingY = dy;
-          hero.pendingAttack = null;
-          hero.order = 'idle';
-          hero.waypoints = [];
-          hero.wCooldown = spec.wCooldownTicks;
-          hero.activeSlide = {
-            startX: hero.x,
-            startY: hero.y,
-            dirX: dx,
-            dirY: dy,
-            stepDist: SELA_W.maxDist / SELA_W.durationTicks,
-            ticksLeft: SELA_W.durationTicks,
-            crossedActiveTide: false,
-            hitWall: false
-          };
-          if (pointInRect(hero.x, hero.y, MIST_PATCH)) {
-            hero.revealTicksLeft = Math.max(hero.revealTicksLeft, MIST_ATTACK_REVEAL_TICKS);
-          }
-          events.push({
-            type: 'ability_cast',
-            tick: this.tick,
-            heroId: hero.id,
-            team: hero.team,
-            ability: 'w',
-            x: hero.x,
-            y: hero.y,
-            dirX: dx,
-            dirY: dy
-          });
-          return true;
         }
       }
     }
   }
 
-  private startHeroAttackWindup(hero: HeroEntity, target: AnyUnit): void {
-    const spec = HERO_SPECS[hero.hero];
-    const dx = target.x - hero.x;
-    const dy = target.y - hero.y;
-    const len = Math.hypot(dx, dy);
-    if (len > 1e-4) {
-      hero.facingX = dx / len;
-      hero.facingY = dy / len;
-    }
-    hero.pendingAttack = {
-      targetId: target.id,
-      startTick: this.tick,
-      releaseTick: this.tick + spec.basic.windupTicks
-    };
-  }
-
-  private updateHeroesMovementAndActions(
-    activeTideRect: { x1: number; y1: number; x2: number; y2: number },
-    events: SimEvent[]
-  ): void {
-    for (const h of this.heroes) {
-      if (!h.alive) continue;
-      const spec = HERO_SPECS[h.hero];
-
-      // 1) Active slide (Sela W Tack)
-      if (h.activeSlide) {
-        const sl = h.activeSlide;
-        const wasInTide = pointInRect(h.x, h.y, activeTideRect);
-        const nx = h.x + sl.dirX * sl.stepDist;
-        const ny = h.y + sl.dirY * sl.stepDist;
-
-        let earliestT = 1;
-        let hitWall = false;
-        for (const r of REEFS) {
-          const t = segmentVsRect(h.x, h.y, nx, ny, expandRect(r, h.radius));
-          if (t !== null && t < earliestT) {
-            earliestT = t;
-            hitWall = true;
-          }
-        }
-
-        const safeT = hitWall ? Math.max(0, earliestT - 0.002) : 1;
-        const fx = clamp(h.x + sl.dirX * sl.stepDist * safeT, h.radius, WORLD_WIDTH - h.radius);
-        const fy = clamp(h.y + sl.dirY * sl.stepDist * safeT, h.radius, WORLD_HEIGHT - h.radius);
-        const resolved = resolveCircleWallSlide(fx, fy, h.radius, REEFS);
-        const hitBounds = fx !== h.x + sl.dirX * sl.stepDist * safeT || fy !== h.y + sl.dirY * sl.stepDist * safeT;
-
-        // Check if crossing into active tide during this slide step
-        if (!sl.crossedActiveTide) {
-          const nowInTide = pointInRect(resolved.x, resolved.y, activeTideRect);
-          const crossesTide = segmentVsRect(h.x, h.y, resolved.x, resolved.y, activeTideRect) !== null;
-          if ((!wasInTide && nowInTide) || (!wasInTide && crossesTide)) {
-            sl.crossedActiveTide = true;
-            h.wCooldown = Math.max(0, h.wCooldown - SELA_W.tideRefundTicks);
-            events.push({
-              type: 'tide_refund',
-              tick: this.tick,
-              heroId: h.id,
-              team: h.team,
-              x: resolved.x,
-              y: resolved.y,
-              refundTicks: SELA_W.tideRefundTicks
-            });
-          }
-        }
-
-        h.vx = resolved.x - h.x;
-        h.vy = resolved.y - h.y;
-        h.x = quantize(resolved.x);
-        h.y = quantize(resolved.y);
-        h.inActiveTide = pointInRect(h.x, h.y, activeTideRect);
-
-        sl.ticksLeft--;
-        if (hitWall || hitBounds || sl.ticksLeft <= 0) {
-          h.activeSlide = null;
-          h.vx = 0;
-          h.vy = 0;
-          this.flushQueuedMove(h);
-        }
+  private processPendingBeams(events: SimEvent[]): void {
+    const remaining: PendingBeam[] = [];
+    for (const b of this.pendingBeams) {
+      if (this.tick < b.fireTick) {
+        remaining.push(b);
         continue;
       }
-
-      // 2) Pending Q cast windup
-      if (h.pendingCast) {
-        if (this.tick >= h.pendingCast.releaseTick) {
-          const cast = h.pendingCast;
-          h.pendingCast = null;
-          if (cast.ability === 'q') {
-            this.releaseHeroQ(h, cast.dirX, cast.dirY, events);
+      if (b.kind === 'lux_r') {
+        events.push({
+          type: 'beam_fire',
+          tick: this.tick,
+          team: b.team,
+          kind: 'lux_r',
+          ox: b.ox,
+          oy: b.oy,
+          dirX: b.dirX,
+          dirY: b.dirY,
+          length: b.length,
+          halfWidth: b.halfWidth
+        });
+        const owner = this.champions.find((c) => c.id === b.ownerId);
+        const test = (u: AnyUnit) => {
+          if (!u.alive || (u.kind !== 'monster' && u.team === b.team) || u.kind === 'structure') return;
+          if (circleVsObb(u.x, u.y, u.radius, b.ox, b.oy, b.dirX, b.dirY, b.length, b.halfWidth)) {
+            this.applyDamage(b.ownerId, b.team, u, b.damage, 'magic', true, false, events);
+            // Lux R detonates & re-applies Illumination
+            if (owner && owner.champion === 'lux' && u.alive) {
+              if (u.markedByLuxPOwnerId === owner.id && u.markedByLuxPTicks > 0) {
+                const pDmg = 30 + owner.level * 12 + owner.stats.ap * 0.25;
+                this.applyDamage(owner.id, owner.team, u, pDmg, 'magic', true, false, events);
+              }
+              u.markedByLuxPOwnerId = owner.id;
+              u.markedByLuxPTicks = 6 * TICK_RATE;
+            }
           }
-          this.flushQueuedMove(h);
-        }
-        continue;
-      }
-
-      // 3) Pending basic attack windup
-      if (h.pendingAttack) {
-        const pa = h.pendingAttack;
-        if (this.tick >= pa.releaseTick) {
-          const target = this.findUnitById(pa.targetId);
-          if (
-            target &&
-            target.alive &&
-            target.team !== h.team &&
-            !(target.kind === 'structure' && target.locked) &&
-            dist(h.x, h.y, target.x, target.y) <= spec.basic.reach
-          ) {
-            this.releaseHeroBasic(h, target, pa.startTick, events);
-          }
-          h.pendingAttack = null;
-        }
-        continue;
-      }
-
-      // 4) Normal orders
-      const speedMult =
-        (h.inActiveTide ? 1 + TIDE_SPEED_BONUS : 1) * (h.slowTicksLeft > 0 ? 1 - h.slowPct : 1);
-      const stepSpeed = (spec.speedPerSec / TICK_RATE) * speedMult;
-
-      if (h.order === 'attack_move') {
-        const target = this.findNearestEnemyInRange(h, spec.basic.reach, h.moveGoalX, h.moveGoalY);
-        if (target) {
-          if (this.tick >= h.nextAttackReadyTick) {
-            this.startHeroAttackWindup(h, target);
-          }
-          h.vx = 0;
-          h.vy = 0;
-          continue;
-        }
-        this.moveHeroAlongWaypoints(h, stepSpeed, activeTideRect);
-      } else if (h.order === 'move') {
-        this.moveHeroAlongWaypoints(h, stepSpeed, activeTideRect);
-      } else if (h.order === 'attack') {
-        const target = h.targetId !== null ? this.findUnitById(h.targetId) : undefined;
-        if (
-          !target ||
-          !target.alive ||
-          (target.kind === 'structure' && target.locked) ||
-          !this.canHeroSeeTarget(h, target)
-        ) {
-          h.order = 'idle';
-          h.targetId = null;
-          h.vx = 0;
-          h.vy = 0;
-          continue;
-        }
-        const d = dist(h.x, h.y, target.x, target.y);
-        if (d <= spec.basic.reach) {
-          h.vx = 0;
-          h.vy = 0;
-          h.waypoints = [];
-          if (this.tick >= h.nextAttackReadyTick) {
-            this.startHeroAttackWindup(h, target);
-          }
-        } else {
-          // Chase target using reef-aware waypoints
-          if (
-            h.waypoints.length === 0 ||
-            distSq(h.moveGoalX, h.moveGoalY, target.x, target.y) > 40 * 40
-          ) {
-            h.moveGoalX = target.x;
-            h.moveGoalY = target.y;
-            h.waypoints = computeWaypointsAroundReefs(
-              h.x,
-              h.y,
-              target.x,
-              target.y,
-              h.radius,
-              REEFS
-            );
-          }
-          this.moveHeroAlongWaypoints(h, stepSpeed, activeTideRect, true);
-        }
+        };
+        for (const c of this.champions) test(c);
+        for (const m of this.minions) test(m);
+        for (const mo of this.monsters) if (mo.alive) test(mo);
       } else {
-        h.vx = 0;
-        h.vy = 0;
-      }
-
-      // Check Dry Dock leave-ring immediately after movement
-      if (h.dryDockZoneId !== null) {
-        const zone = this.zones.find((z) => z.id === h.dryDockZoneId);
-        if (!zone || distSq(h.x, h.y, zone.x, zone.y) > zone.radius * zone.radius) {
-          this.zones = this.zones.filter((z) => z.id !== h.dryDockZoneId);
-          h.dryDockZoneId = null;
-          h.shield = 0;
-        }
+        // Ezreal R: global piercing energy wave
+        this.projectiles.push({
+          id: this.allocId(),
+          kind: 'ezreal_r',
+          team: b.team,
+          sourceId: b.ownerId,
+          x: b.ox,
+          y: b.oy,
+          dirX: b.dirX,
+          dirY: b.dirY,
+          speedPerTick: 1700 / TICK_RATE,
+          radius: b.halfWidth,
+          damage: b.damage,
+          damageType: 'magic',
+          targetId: null,
+          distanceTraveled: 0,
+          maxRange: 9500,
+          returning: false,
+          hitIds: [],
+          isAbility: true,
+          alive: true
+        });
       }
     }
+    this.pendingBeams = remaining;
   }
 
-  private flushQueuedMove(h: HeroEntity): void {
-    if (!h.queuedMove) return;
-    const gm = h.queuedMove;
-    h.queuedMove = null;
-    h.order = 'move';
-    h.targetId = null;
-    h.moveGoalX = gm.x;
-    h.moveGoalY = gm.y;
-    h.waypoints = computeWaypointsAroundReefs(h.x, h.y, gm.x, gm.y, h.radius, REEFS);
-  }
+  private applyCommand(cmd: ScheduledCommand, events: SimEvent[]): void {
+    const ch = this.champions.find((c) => c.slot === cmd.slot);
+    if (!ch) return;
 
-  private moveHeroAlongWaypoints(
-    h: HeroEntity,
-    stepSpeed: number,
-    activeTideRect: { x1: number; y1: number; x2: number; y2: number },
-    keepOrder = false
-  ): void {
-    let remaining = stepSpeed;
-    const startX = h.x;
-    const startY = h.y;
-
-    while (remaining > 1e-4 && h.waypoints.length > 0) {
-      const wp = h.waypoints[0]!;
-      const dx = wp.x - h.x;
-      const dy = wp.y - h.y;
-      const d = Math.hypot(dx, dy);
-      if (d <= remaining) {
-        const res = resolveCircleWallSlide(wp.x, wp.y, h.radius, REEFS);
-        h.x = res.x;
-        h.y = res.y;
-        remaining -= d;
-        h.waypoints.shift();
-      } else {
-        const ux = dx / d;
-        const uy = dy / d;
-        h.facingX = ux;
-        h.facingY = uy;
-        const res = resolveCircleWallSlide(h.x + ux * remaining, h.y + uy * remaining, h.radius, REEFS);
-        h.x = res.x;
-        h.y = res.y;
-        remaining = 0;
-      }
-    }
-
-    h.x = quantize(h.x);
-    h.y = quantize(h.y);
-    h.vx = quantize(h.x - startX);
-    h.vy = quantize(h.y - startY);
-    h.inActiveTide = pointInRect(h.x, h.y, activeTideRect);
-
-    if (!keepOrder && h.waypoints.length === 0) {
-      h.order = 'idle';
-    }
-  }
-
-  private releaseHeroBasic(hero: HeroEntity, target: AnyUnit, startTick: number, events: SimEvent[]): void {
-    const spec = HERO_SPECS[hero.hero];
-    const rawDamage = spec.basic.damage + hero.upgrades * SCRAP_DAMAGE_PER_UPGRADE;
-    hero.nextAttackReadyTick = startTick + spec.basic.periodTicks;
-
-    if (pointInRect(hero.x, hero.y, MIST_PATCH)) {
-      hero.revealTicksLeft = Math.max(hero.revealTicksLeft, MIST_ATTACK_REVEAL_TICKS);
-    }
-
-    events.push({
-      type: 'basic_hit',
-      tick: this.tick,
-      sourceId: hero.id,
-      team: hero.team,
-      targetId: target.id,
-      x: target.x,
-      y: target.y,
-      ranged: spec.basic.ranged
-    });
-
-    if (spec.basic.ranged) {
-      this.spawnHomingProjectile({
-        team: hero.team,
-        sourceId: hero.id,
-        x: hero.x,
-        y: hero.y,
-        speedPerTick: spec.basic.boltSpeedPerSec / TICK_RATE,
-        radius: 8,
-        damage: rawDamage,
-        targetId: target.id,
-        isHeroBasic: true,
-        isTowerShot: false
-      });
-    } else {
-      this.applyDamage(hero.id, hero.team, target, rawDamage, false, false, events);
-    }
-  }
-
-  private releaseHeroQ(hero: HeroEntity, dirX: number, dirY: number, events: SimEvent[]): void {
-    if (hero.hero === 'brin') {
-      // Rivet Line: 300 x 100 forward rectangle, hits enemy units only (not structures)
-      const hitList: Array<HeroEntity | MinionEntity> = [];
-      for (const h of this.heroes) {
-        if (h.alive && h.team !== hero.team) {
-          if (circleVsObb(h.x, h.y, h.radius, hero.x, hero.y, dirX, dirY, BRIN_Q.length, BRIN_Q.halfWidth)) {
-            hitList.push(h);
-          }
-        }
-      }
-      for (const m of this.minions) {
-        if (m.alive && m.team !== hero.team) {
-          if (circleVsObb(m.x, m.y, m.radius, hero.x, hero.y, dirX, dirY, BRIN_Q.length, BRIN_Q.halfWidth)) {
-            hitList.push(m);
-          }
-        }
-      }
-      hitList.sort((a, b) => a.id - b.id);
-      for (const t of hitList) {
-        this.applyDamage(hero.id, hero.team, t, BRIN_Q.damage, true, false, events);
-        if (t.alive) {
-          t.slowPct = Math.max(t.slowPct, BRIN_Q.slowPct);
-          t.slowTicksLeft = Math.max(t.slowTicksLeft, BRIN_Q.slowTicks);
-        }
-      }
-    } else {
-      // Sela Q: Sounding probe
-      const speedPerTick = SELA_Q.speedPerSec / TICK_RATE;
-      this.projectiles.push({
+    // Shop / level-up / ping allowed even while recalling or dead (buy only in fountain)
+    if (cmd.intent === 'ping' && cmd.pingKind && cmd.x !== undefined && cmd.y !== undefined) {
+      this.pings.push({
         id: this.allocId(),
-        kind: 'probe',
-        team: hero.team,
-        sourceId: hero.id,
-        x: hero.x,
-        y: hero.y,
-        prevX: hero.x,
-        prevY: hero.y,
-        vx: dirX * speedPerTick,
-        vy: dirY * speedPerTick,
-        speedPerTick,
-        radius: SELA_Q.radius,
-        damage: SELA_Q.damage,
-        targetId: null,
-        distanceTraveled: 0,
-        maxRange: SELA_Q.range,
-        isHeroBasic: false,
-        isTowerShot: false,
-        isAbility: true,
+        team: ch.team,
+        kind: cmd.pingKind,
+        x: clamp(cmd.x, 0, WORLD_SIZE),
+        y: clamp(cmd.y, 0, WORLD_SIZE),
+        expiresTick: this.tick + 120
+      });
+      events.push({ type: 'ping', tick: this.tick, team: ch.team, pingKind: cmd.pingKind, x: cmd.x, y: cmd.y });
+      return;
+    }
+
+    if (cmd.intent === 'level_up' && cmd.ability) {
+      this.tryLevelUpAbility(ch, cmd.ability);
+      return;
+    }
+
+    if (cmd.intent === 'buy_item' && cmd.itemId) {
+      this.tryBuyItem(ch, cmd.itemId, events);
+      return;
+    }
+
+    if (cmd.intent === 'sell_item' && cmd.itemSlot !== undefined) {
+      this.trySellItem(ch, cmd.itemSlot);
+      return;
+    }
+
+    if (!ch.alive) return;
+
+    const stunned = ch.cc.stunTicks > 0 || ch.cc.airborneTicks > 0 || ch.cc.charmTicks > 0;
+    const rooted = ch.cc.rootTicks > 0;
+    const silenced = ch.cc.silenceTicks > 0;
+
+    if (cmd.intent === 'recall') {
+      if (stunned) return;
+      ch.order = 'idle';
+      ch.waypoints = [];
+      ch.pendingAttack = null;
+      ch.recallEndTick = this.tick + (ch.baronBuffTicks > 0 ? BARON_RECALL_TICKS : RECALL_TICKS);
+      return;
+    }
+
+    if (cmd.intent === 'ward') {
+      if (stunned || ch.cd.ward > 0) return;
+      const tx = cmd.x ?? ch.x + ch.facingX * 260;
+      const ty = cmd.y ?? ch.y + ch.facingY * 260;
+      const dx = tx - ch.x;
+      const dy = ty - ch.y;
+      const d = Math.hypot(dx, dy);
+      const distUse = Math.min(d, WARD_PLACE_RANGE);
+      const wx = d > 1 ? ch.x + (dx / d) * distUse : ch.x;
+      const wy = d > 1 ? ch.y + (dy / d) * distUse : ch.y;
+      const safe = resolveTerrainWallSlide(wx, wy, 14);
+      ch.cd.ward = WARD_COOLDOWN_TICKS;
+      this.wards.push({
+        id: this.allocId(),
+        kind: 'ward',
+        team: ch.team,
+        ownerId: ch.id,
+        x: safe.x,
+        y: safe.y,
+        expiresTick: this.tick + WARD_DURATION_TICKS,
         alive: true
       });
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'ward', x: safe.x, y: safe.y });
+      return;
+    }
+
+    if (cmd.intent === 'stop') {
+      ch.recallEndTick = null;
+      ch.order = 'idle';
+      ch.waypoints = [];
+      ch.targetId = null;
+      ch.pendingAttack = null;
+      return;
+    }
+
+    if (cmd.intent === 'move' || cmd.intent === 'attack_move') {
+      if (stunned || rooted) return;
+      ch.recallEndTick = null;
+      const gx = clamp(cmd.x ?? ch.x, ch.radius, WORLD_SIZE - ch.radius);
+      const gy = clamp(cmd.y ?? ch.y, ch.radius, WORLD_SIZE - ch.radius);
+      ch.order = cmd.intent;
+      ch.targetId = null;
+      ch.moveGoalX = gx;
+      ch.moveGoalY = gy;
+      ch.pendingAttack = null;
+      ch.waypoints = findRiftPath(ch.x, ch.y, gx, gy);
+      return;
+    }
+
+    if (cmd.intent === 'attack' && cmd.targetId !== undefined) {
+      if (stunned) return;
+      const target = this.findUnit(cmd.targetId);
+      if (!target || !target.alive || (target.kind !== 'monster' && target.team === ch.team)) return;
+      if (target.kind === 'structure' && target.invulnerable) return;
+      ch.recallEndTick = null;
+      ch.order = 'attack';
+      ch.targetId = target.id;
+      ch.moveGoalX = target.x;
+      ch.moveGoalY = target.y;
+      return;
+    }
+
+    if (cmd.intent === 'cast_d' || cmd.intent === 'cast_f') {
+      if (stunned || silenced) return;
+      const isD = cmd.intent === 'cast_d';
+      const spell = isD ? ch.spellD : ch.spellF;
+      const cdKey = isD ? 'd' : 'f';
+      if (ch.cd[cdKey] > 0) return;
+      this.castSummonerSpell(ch, spell, cdKey, cmd, events);
+      return;
+    }
+
+    if (
+      cmd.intent === 'cast_q' ||
+      cmd.intent === 'cast_w' ||
+      cmd.intent === 'cast_e' ||
+      cmd.intent === 'cast_r'
+    ) {
+      if (stunned || silenced) return;
+      ch.recallEndTick = null;
+      const key = cmd.intent.slice(-1) as AbilityKey;
+      this.castChampionAbility(ch, key, cmd, events);
     }
   }
 
-  private findNearestEnemyInRange(
-    hero: HeroEntity,
-    reach: number,
-    refX: number,
-    refY: number
-  ): AnyUnit | null {
-    let best: AnyUnit | null = null;
-    let bestDist = Infinity;
+  private tryLevelUpAbility(ch: ChampionEntity, key: AbilityKey): void {
+    if (ch.skillPoints <= 0) return;
+    if (key === 'r') {
+      const maxRank = ch.level >= 16 ? 3 : ch.level >= 11 ? 2 : ch.level >= 6 ? 1 : 0;
+      if (ch.ranks.r >= maxRank) return;
+    } else {
+      const maxRank = Math.min(5, Math.ceil(ch.level / 2));
+      if (ch.ranks[key] >= maxRank) return;
+    }
+    ch.ranks[key]++;
+    ch.skillPoints--;
+  }
 
-    const consider = (u: AnyUnit) => {
-      if (!u.alive || u.team === hero.team) return;
-      if (u.kind === 'structure' && u.locked) return;
-      if (!this.canHeroSeeTarget(hero, u)) return;
-      if (dist(hero.x, hero.y, u.x, u.y) > reach) return;
-      const cd = dist(refX, refY, u.x, u.y);
-      if (cd < bestDist || (cd === bestDist && best && u.id < best.id)) {
-        best = u;
-        bestDist = cd;
+  private tryBuyItem(ch: ChampionEntity, itemId: string, events: SimEvent[]): void {
+    const f = getTeamFountain(ch.team);
+    if (ch.alive && distSq(ch.x, ch.y, f.x, f.y) > FOUNTAIN_SHOP_RADIUS * FOUNTAIN_SHOP_RADIUS) return;
+    const item = ITEM_BY_ID[itemId];
+    if (!item || ch.gold < item.cost) return;
+
+    if (item.consumableHeal) {
+      if (ch.hp >= ch.maxHp) return;
+      ch.gold -= item.cost;
+      ch.hp = Math.min(ch.maxHp, ch.hp + item.consumableHeal);
+      events.push({ type: 'heal', tick: this.tick, targetId: ch.id, amount: item.consumableHeal, x: ch.x, y: ch.y });
+      return;
+    }
+
+    const emptyIdx = ch.items.indexOf(null);
+    if (emptyIdx === -1) return;
+    ch.gold -= item.cost;
+    ch.items[emptyIdx] = item.id;
+    this.refreshChampionStats(ch);
+  }
+
+  private trySellItem(ch: ChampionEntity, slotIdx: number): void {
+    const f = getTeamFountain(ch.team);
+    if (ch.alive && distSq(ch.x, ch.y, f.x, f.y) > FOUNTAIN_SHOP_RADIUS * FOUNTAIN_SHOP_RADIUS) return;
+    const itemId = ch.items[slotIdx];
+    if (!itemId) return;
+    const item = ITEM_BY_ID[itemId];
+    ch.items[slotIdx] = null;
+    if (item) ch.gold += Math.round(item.cost * 0.7);
+    this.refreshChampionStats(ch);
+  }
+
+  private castSummonerSpell(
+    ch: ChampionEntity,
+    spell: 'flash' | 'ignite' | 'smite',
+    cdKey: 'd' | 'f',
+    cmd: ScheduledCommand,
+    events: SimEvent[]
+  ): void {
+    const spec = SUMMONER_SPELLS[spell];
+    if (spell === 'flash') {
+      if (ch.cc.rootTicks > 0) return;
+      const tx = cmd.x ?? ch.x + ch.facingX * spec.range;
+      const ty = cmd.y ?? ch.y + ch.facingY * spec.range;
+      const dx = tx - ch.x;
+      const dy = ty - ch.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const d = Math.min(len, spec.range);
+      const dest = resolveWallBlink(ch.x, ch.y, ch.x + (dx / len) * d, ch.y + (dy / len) * d, ch.radius);
+      ch.x = dest.x;
+      ch.y = dest.y;
+      ch.waypoints = [];
+      ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'flash', x: dest.x, y: dest.y });
+    } else if (spell === 'ignite') {
+      const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, spec.range);
+      if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team) return;
+      if (dist(ch.x, ch.y, target.x, target.y) > spec.range) return;
+      target.igniteTicks = SUMMONER_SPELLS.ignite.durationTicks;
+      target.igniteSourceId = ch.id;
+      target.igniteDps = 22 + ch.level * 5;
+      ch.cd[cdKey] = spec.cooldownTicks;
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'ignite', x: target.x, y: target.y });
+    } else if (spell === 'smite') {
+      // Target nearest monster or enemy cannon/super minion in range
+      let best: JungleMonsterEntity | MinionEntity | null = null;
+      let bestDist = spec.range;
+      if (cmd.targetId !== undefined) {
+        const t = this.findUnit(cmd.targetId);
+        if (t && t.alive && (t.kind === 'monster' || (t.kind === 'minion' && t.team !== ch.team))) {
+          if (dist(ch.x, ch.y, t.x, t.y) <= spec.range) best = t;
+        }
+      }
+      if (!best) {
+        for (const mo of this.monsters) {
+          if (!mo.alive) continue;
+          const d = dist(ch.x, ch.y, mo.x, mo.y);
+          if (d <= bestDist) {
+            best = mo;
+            bestDist = d;
+          }
+        }
+      }
+      if (!best) return;
+      ch.cd[cdKey] = spec.cooldownTicks;
+      const dmg = 450 + ch.level * 35;
+      this.applyDamage(ch.id, ch.team, best, dmg, 'true', true, false, events);
+      const heal = 90 + Math.round(ch.maxHp * 0.08);
+      ch.hp = Math.min(ch.maxHp, ch.hp + heal);
+      events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'smite', x: best.x, y: best.y });
+    }
+  }
+
+  private getAimDir(ch: ChampionEntity, tx?: number, ty?: number): { dx: number; dy: number } {
+    if (tx === undefined || ty === undefined) return { dx: ch.facingX, dy: ch.facingY };
+    const dx = tx - ch.x;
+    const dy = ty - ch.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return { dx: ch.facingX, dy: ch.facingY };
+    ch.facingX = dx / len;
+    ch.facingY = dy / len;
+    return { dx: dx / len, dy: dy / len };
+  }
+
+  private castChampionAbility(
+    ch: ChampionEntity,
+    key: AbilityKey,
+    cmd: ScheduledCommand,
+    events: SimEvent[]
+  ): void {
+    const spec = CHAMPION_SPECS[ch.champion];
+    const rank = ch.ranks[key];
+    if (rank <= 0) return;
+
+    // Special zero-cost recasts!
+    if (ch.champion === 'lee_sin' && key === 'q' && ch.leeQMarkTargetId !== null && ch.leeQMarkTicks > 0) {
+      const t = this.findUnit(ch.leeQMarkTargetId);
+      if (t && t.alive && dist(ch.x, ch.y, t.x, t.y) <= 1050 && ch.cc.rootTicks <= 0) {
+        ch.leeQMarkTargetId = null;
+        ch.leeQMarkTicks = 0;
+        ch.leeFlurryStacks = 2;
+        this.refreshChampionStats(ch);
+        const dx = t.x - ch.x;
+        const dy = t.y - ch.y;
+        const d = Math.hypot(dx, dy) || 1;
+        ch.activeDash = {
+          targetX: t.x,
+          targetY: t.y,
+          dirX: dx / d,
+          dirY: dy / d,
+          speedPerTick: 1650 / TICK_RATE,
+          ticksLeft: Math.max(1, Math.ceil(d / (1650 / TICK_RATE))),
+          damageOnArrive: {
+            targetId: t.id,
+            raw: 50 + rank * 28 + ch.stats.ad * 0.9 + (t.maxHp - t.hp) * 0.08,
+            type: 'physical'
+          }
+        };
+        events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'q', x: t.x, y: t.y });
+      }
+      return;
+    }
+
+    if (ch.champion === 'ahri' && key === 'r' && ch.ahriRCharges > 0 && ch.ahriRWindowTicks > 0) {
+      if (ch.cc.rootTicks > 0) return;
+      this.performAhriRDash(ch, cmd.x, cmd.y, events);
+      return;
+    }
+
+    if (ch.champion === 'lux' && key === 'e' && ch.luxEMarkActiveZoneId !== null) {
+      const zIdx = this.zones.findIndex((z) => z.id === ch.luxEMarkActiveZoneId);
+      if (zIdx !== -1) {
+        const z = this.zones[zIdx]!;
+        this.zones.splice(zIdx, 1);
+        this.detonateLuxE(z, events);
+        return;
+      }
+      ch.luxEMarkActiveZoneId = null;
+    }
+
+    // Normal cooldown & cost check
+    if (ch.cd[key] > 0) return;
+    const cost = spec.abilities[key].costs[rank - 1] ?? 0;
+    if (ch.resourceType !== 'none' && ch.resource < cost) return;
+    ch.resource -= cost;
+    ch.cd[key] = computeCooldownTicks(spec.abilities[key].cooldowns[rank - 1] ?? 8, ch.stats.abilityHaste);
+
+    const { dx, dy } = this.getAimDir(ch, cmd.x, cmd.y);
+
+    // Champion-specific kits
+    switch (ch.champion) {
+      case 'garen': {
+        if (key === 'q') {
+          ch.cc.slowTicks = 0;
+          ch.cc.slowPct = 0;
+          ch.garenQBuffTicks = 135;
+          ch.garenQMsTicks = 75;
+        } else if (key === 'w') {
+          ch.shield = Math.round(70 + rank * 25 + ch.maxHp * 0.14);
+          ch.shieldTicks = 75;
+          ch.garenWTicks = 75;
+        } else if (key === 'e') {
+          ch.garenESpinTicks = 90;
+          ch.garenETickAccum = 9;
+          this.zones.push({
+            id: this.allocId(),
+            kind: 'garen_e',
+            team: ch.team,
+            ownerId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            radius: 210,
+            expiresTick: this.tick + 90
+          });
+        } else if (key === 'r') {
+          const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, 420);
+          if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || dist(ch.x, ch.y, target.x, target.y) > 440) {
+            ch.cd.r = 0;
+            return;
+          }
+          const missing = target.maxHp - target.hp;
+          const raw = 150 * rank + missing * (0.2 + rank * 0.05);
+          this.applyDamage(ch.id, ch.team, target, raw, 'true', true, false, events);
+        }
+        break;
+      }
+
+      case 'lee_sin': {
+        ch.leeFlurryStacks = 2;
+        this.refreshChampionStats(ch);
+        if (key === 'q') {
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'lee_q',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1550 / TICK_RATE,
+            radius: 24,
+            damage: 50 + rank * 28 + ch.stats.ad * 0.9,
+            damageType: 'physical',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 850,
+            returning: false,
+            hitIds: [],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'w') {
+          // Safeguard: dash to nearest ally/ward toward cursor (or self-shield)
+          const tx = cmd.x ?? ch.x;
+          const ty = cmd.y ?? ch.y;
+          let destX = ch.x;
+          let destY = ch.y;
+          for (const ally of this.champions) {
+            if (ally.id !== ch.id && ally.alive && ally.team === ch.team && dist(ally.x, ally.y, tx, ty) <= 130 && dist(ch.x, ch.y, ally.x, ally.y) <= 560) {
+              destX = ally.x;
+              destY = ally.y;
+              ally.shield = Math.round(80 + rank * 35 + ch.stats.ap * 0.5);
+              ally.shieldTicks = 90;
+              break;
+            }
+          }
+          for (const w of this.wards) {
+            if (w.alive && w.team === ch.team && dist(w.x, w.y, tx, ty) <= 130 && dist(ch.x, ch.y, w.x, w.y) <= 560) {
+              destX = w.x;
+              destY = w.y;
+              break;
+            }
+          }
+          if ((destX !== ch.x || destY !== ch.y) && ch.cc.rootTicks <= 0) {
+            const safe = resolveWallBlink(ch.x, ch.y, destX, destY, ch.radius);
+            ch.x = safe.x;
+            ch.y = safe.y;
+            ch.waypoints = [];
+          }
+          ch.shield = Math.round(80 + rank * 35 + ch.stats.ap * 0.5);
+          ch.shieldTicks = 90;
+          ch.leeWOmniTicks = 90;
+        } else if (key === 'e') {
+          const dmg = 35 + rank * 35 + ch.stats.ad * 0.85;
+          const hit = (u: AnyUnit) => {
+            if (!u.alive || (u.kind !== 'monster' && u.team === ch.team) || u.kind === 'structure') return;
+            if (dist(ch.x, ch.y, u.x, u.y) <= 275 + u.radius) {
+              this.applyDamage(ch.id, ch.team, u, dmg, 'magic', true, false, events);
+              u.cc.slowPct = Math.max(u.cc.slowPct, 0.35);
+              u.cc.slowTicks = Math.max(u.cc.slowTicks, 75);
+              if (u.kind === 'champion' || u.kind === 'minion') u.revealTicksLeft = 90;
+            }
+          };
+          for (const c of this.champions) hit(c);
+          for (const m of this.minions) hit(m);
+          for (const mo of this.monsters) if (mo.alive) hit(mo);
+        } else if (key === 'r') {
+          const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findClosestEnemyChamp(ch, 350);
+          if (!target || target.kind !== 'champion' || !target.alive || target.team === ch.team || dist(ch.x, ch.y, target.x, target.y) > 360) {
+            ch.cd.r = 0;
+            return;
+          }
+          const kx = target.x - ch.x;
+          const ky = target.y - ch.y;
+          const kd = Math.hypot(kx, ky) || 1;
+          const ux = kx / kd;
+          const uy = ky / kd;
+          const raw = 175 * rank + ch.stats.ad * 1.4;
+          this.applyDamage(ch.id, ch.team, target, raw, 'physical', true, false, events);
+          target.cc.airborneTicks = 26;
+          target.activeDash = {
+            targetX: target.x + ux * 650,
+            targetY: target.y + uy * 650,
+            dirX: ux,
+            dirY: uy,
+            speedPerTick: 1200 / TICK_RATE,
+            ticksLeft: Math.ceil(650 / (1200 / TICK_RATE)),
+            passThroughDamage: true,
+            hitIds: [target.id]
+          };
+        }
+        break;
+      }
+
+      case 'ahri': {
+        if (key === 'q') {
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'ahri_q',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1280 / TICK_RATE,
+            radius: 36,
+            damage: 30 + rank * 25 + ch.stats.ap * 0.45,
+            damageType: 'magic',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 780,
+            returning: false,
+            hitIds: [],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'w') {
+          ch.ahriWMsTicks = 60;
+          const targets = this.findFoxFireTargets(ch, 560, 3);
+          const boltDmg = 30 + rank * 22 + ch.stats.ap * 0.3;
+          for (const t of targets) {
+            this.spawnHoming(ch.id, ch.team, ch.x, ch.y, t.id, 1300 / TICK_RATE, 12, boltDmg, 'magic', true);
+          }
+        } else if (key === 'e') {
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'ahri_e',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1380 / TICK_RATE,
+            radius: 26,
+            damage: 65 + rank * 30 + ch.stats.ap * 0.6,
+            damageType: 'magic',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 820,
+            returning: false,
+            hitIds: [],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'r') {
+          ch.ahriRCharges = 3;
+          ch.ahriRWindowTicks = 300;
+          this.performAhriRDash(ch, cmd.x, cmd.y, events);
+        }
+        break;
+      }
+
+      case 'ezreal': {
+        if (key === 'q') {
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'ezreal_q',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1700 / TICK_RATE,
+            radius: 24,
+            damage: 25 + rank * 25 + ch.stats.ad * 1.25 + ch.stats.ap * 0.15,
+            damageType: 'physical',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 920,
+            returning: false,
+            hitIds: [],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'w') {
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'ezreal_w',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1450 / TICK_RATE,
+            radius: 30,
+            damage: 0,
+            damageType: 'magic',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 920,
+            returning: false,
+            hitIds: [],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'e') {
+          if (ch.cc.rootTicks > 0) {
+            ch.cd.e = 0;
+            ch.resource += cost;
+            return;
+          }
+          const dest = resolveWallBlink(ch.x, ch.y, ch.x + dx * 420, ch.y + dy * 420, ch.radius);
+          ch.x = dest.x;
+          ch.y = dest.y;
+          ch.waypoints = [];
+          // Fire homing bolt prioritizing W-marked target
+          let boltTarget: AnyUnit | null = null;
+          for (const c of this.champions) {
+            if (c.alive && c.team !== ch.team && c.markedByEzrealWOwnerId === ch.id && dist(ch.x, ch.y, c.x, c.y) <= 680) {
+              boltTarget = c;
+              break;
+            }
+          }
+          if (!boltTarget) boltTarget = this.findClosestEnemyChamp(ch, 650);
+          if (boltTarget) {
+            this.spawnHoming(ch.id, ch.team, ch.x, ch.y, boltTarget.id, 1500 / TICK_RATE, 14, 65 + rank * 42 + ch.stats.ap * 0.75 + ch.stats.ad * 0.5, 'magic', true);
+          }
+        } else if (key === 'r') {
+          const dmg = 260 + rank * 130 + ch.stats.ad * 1.0 + ch.stats.ap * 0.9;
+          this.pendingBeams.push({
+            ability: 'r',
+            ownerId: ch.id,
+            team: ch.team,
+            ox: ch.x,
+            oy: ch.y,
+            dirX: dx,
+            dirY: dy,
+            length: 9500,
+            halfWidth: 72,
+            fireTick: this.tick + 24,
+            damage: dmg,
+            kind: 'ezreal_r'
+          });
+          this.zones.push({
+            id: this.allocId(),
+            kind: 'ezreal_r_telegraph',
+            team: ch.team,
+            ownerId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            radius: 72,
+            length: 900,
+            halfWidth: 72,
+            expiresTick: this.tick + 24
+          });
+        }
+        break;
+      }
+
+      case 'lux': {
+        if (key === 'q') {
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'lux_q',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1200 / TICK_RATE,
+            radius: 30,
+            damage: 60 + rank * 38 + ch.stats.ap * 0.65,
+            damageType: 'magic',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 920,
+            returning: false,
+            hitIds: [],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'w') {
+          const sh = Math.round(45 + rank * 25 + ch.stats.ap * 0.35);
+          ch.shield = Math.max(ch.shield, sh);
+          ch.shieldTicks = 75;
+          this.projectiles.push({
+            id: this.allocId(),
+            kind: 'lux_w',
+            team: ch.team,
+            sourceId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            speedPerTick: 1400 / TICK_RATE,
+            radius: 40,
+            damage: sh,
+            damageType: 'magic',
+            targetId: null,
+            distanceTraveled: 0,
+            maxRange: 820,
+            returning: false,
+            hitIds: [ch.id],
+            isAbility: true,
+            alive: true
+          });
+        } else if (key === 'e') {
+          const tx = cmd.x ?? ch.x + dx * 450;
+          const ty = cmd.y ?? ch.y + dy * 450;
+          const dd = Math.hypot(tx - ch.x, ty - ch.y);
+          const useDist = Math.min(dd, 860);
+          const zx = dd > 1 ? ch.x + ((tx - ch.x) / dd) * useDist : ch.x + dx * 400;
+          const zy = dd > 1 ? ch.y + ((ty - ch.y) / dd) * useDist : ch.y + dy * 400;
+          const zone: ZoneEntity = {
+            id: this.allocId(),
+            kind: 'lux_e',
+            team: ch.team,
+            ownerId: ch.id,
+            x: zx,
+            y: zy,
+            radius: 260,
+            damage: 55 + rank * 42 + ch.stats.ap * 0.8,
+            expiresTick: this.tick + 120
+          };
+          this.zones.push(zone);
+          ch.luxEMarkActiveZoneId = zone.id;
+        } else if (key === 'r') {
+          const dmg = 220 + rank * 125 + ch.stats.ap * 1.1;
+          this.pendingBeams.push({
+            ability: 'r',
+            ownerId: ch.id,
+            team: ch.team,
+            ox: ch.x,
+            oy: ch.y,
+            dirX: dx,
+            dirY: dy,
+            length: 2400,
+            halfWidth: 55,
+            fireTick: this.tick + 25,
+            damage: dmg,
+            kind: 'lux_r'
+          });
+          this.zones.push({
+            id: this.allocId(),
+            kind: 'lux_r_telegraph',
+            team: ch.team,
+            ownerId: ch.id,
+            x: ch.x,
+            y: ch.y,
+            dirX: dx,
+            dirY: dy,
+            radius: 55,
+            length: 2400,
+            halfWidth: 55,
+            expiresTick: this.tick + 25
+          });
+        }
+        break;
+      }
+    }
+
+    events.push({
+      type: 'cast',
+      tick: this.tick,
+      champId: ch.id,
+      champion: ch.champion,
+      team: ch.team,
+      ability: key,
+      x: ch.x,
+      y: ch.y,
+      dirX: dx,
+      dirY: dy
+    });
+  }
+
+  private performAhriRDash(ch: ChampionEntity, tx: number | undefined, ty: number | undefined, events: SimEvent[]): void {
+    const { dx, dy } = this.getAimDir(ch, tx, ty);
+    const dest = resolveWallBlink(ch.x, ch.y, ch.x + dx * 450, ch.y + dy * 450, ch.radius);
+    ch.x = dest.x;
+    ch.y = dest.y;
+    ch.waypoints = [];
+    ch.ahriRCharges--;
+    const rank = Math.max(1, ch.ranks.r);
+    const targets = this.findFoxFireTargets(ch, 580, 3);
+    const dmg = 50 + rank * 30 + ch.stats.ap * 0.35;
+    for (const t of targets) {
+      this.spawnHoming(ch.id, ch.team, ch.x, ch.y, t.id, 1380 / TICK_RATE, 13, dmg, 'magic', true);
+    }
+    events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'r', x: ch.x, y: ch.y });
+  }
+
+  private detonateLuxE(z: ZoneEntity, events: SimEvent[]): void {
+    const owner = this.champions.find((c) => c.id === z.ownerId);
+    if (owner && owner.luxEMarkActiveZoneId === z.id) owner.luxEMarkActiveZoneId = null;
+    const raw = z.damage ?? 100;
+    const hit = (u: AnyUnit) => {
+      if (!u.alive || (u.kind !== 'monster' && u.team === z.team) || u.kind === 'structure') return;
+      if (dist(z.x, z.y, u.x, u.y) <= z.radius + u.radius) {
+        this.applyDamage(z.ownerId, z.team, u, raw, 'magic', true, false, events);
+        if (owner) {
+          u.markedByLuxPOwnerId = owner.id;
+          u.markedByLuxPTicks = 6 * TICK_RATE;
+        }
       }
     };
+    for (const c of this.champions) hit(c);
+    for (const m of this.minions) hit(m);
+    for (const mo of this.monsters) if (mo.alive) hit(mo);
+  }
 
-    for (const h of this.heroes) consider(h);
+  private findFoxFireTargets(ch: ChampionEntity, range: number, maxCount: number): AnyUnit[] {
+    const champs: ChampionEntity[] = [];
+    const others: Array<MinionEntity | JungleMonsterEntity> = [];
+    for (const c of this.champions) {
+      if (c.alive && c.team !== ch.team && dist(ch.x, ch.y, c.x, c.y) <= range) champs.push(c);
+    }
+    champs.sort((a, b) => (b.cc.charmTicks > 0 ? 1 : 0) - (a.cc.charmTicks > 0 ? 1 : 0) || dist(ch.x, ch.y, a.x, a.y) - dist(ch.x, ch.y, b.x, b.y));
+    const res: AnyUnit[] = [];
+    for (const c of champs) if (res.length < maxCount) res.push(c);
+    if (res.length < maxCount) {
+      for (const m of this.minions) if (m.alive && m.team !== ch.team && dist(ch.x, ch.y, m.x, m.y) <= range) others.push(m);
+      for (const mo of this.monsters) if (mo.alive && dist(ch.x, ch.y, mo.x, mo.y) <= range) others.push(mo);
+      others.sort((a, b) => dist(ch.x, ch.y, a.x, a.y) - dist(ch.x, ch.y, b.x, b.y));
+      for (const o of others) if (res.length < maxCount) res.push(o);
+    }
+    return res;
+  }
+
+  private findClosestEnemyChamp(ch: ChampionEntity, range: number): ChampionEntity | null {
+    let best: ChampionEntity | null = null;
+    let bestD = range;
+    for (const e of this.champions) {
+      if (!e.alive || e.team === ch.team) continue;
+      const d = dist(ch.x, ch.y, e.x, e.y);
+      if (d <= bestD) {
+        best = e;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  private spawnHoming(
+    sourceId: number,
+    team: Team,
+    x: number,
+    y: number,
+    targetId: number,
+    speedPerTick: number,
+    radius: number,
+    damage: number,
+    damageType: 'physical' | 'magic' | 'true',
+    isAbility: boolean,
+    kind: ProjectileEntity['kind'] = 'homing'
+  ): void {
+    this.projectiles.push({
+      id: this.allocId(),
+      kind,
+      team,
+      sourceId,
+      x,
+      y,
+      dirX: 1,
+      dirY: 0,
+      speedPerTick,
+      radius,
+      damage,
+      damageType,
+      targetId,
+      distanceTraveled: 0,
+      maxRange: 99999,
+      returning: false,
+      hitIds: [],
+      isAbility,
+      alive: true
+    });
+  }
+
+  private updateChampions(events: SimEvent[]): void {
+    for (const ch of this.champions) {
+      if (!ch.alive) continue;
+      const spec = CHAMPION_SPECS[ch.champion];
+
+      // Active dash (Lee Sin Q2 / R knockback)
+      if (ch.activeDash) {
+        const dash = ch.activeDash;
+        const nx = ch.x + dash.dirX * dash.speedPerTick;
+        const ny = ch.y + dash.dirY * dash.speedPerTick;
+        const res = resolveTerrainWallSlide(nx, ny, ch.radius);
+        ch.x = quantize(res.x);
+        ch.y = quantize(res.y);
+
+        if (dash.passThroughDamage) {
+          for (const other of this.champions) {
+            if (other.alive && other.id !== ch.id && other.team === ch.team && !dash.hitIds?.includes(other.id)) {
+              if (dist(ch.x, ch.y, other.x, other.y) <= ch.radius + other.radius + 16) {
+                dash.hitIds?.push(other.id);
+                other.cc.airborneTicks = 28;
+                this.applyDamage(ch.id, oppositeTeam(ch.team), other, 180, 'physical', true, false, events);
+              }
+            }
+          }
+        }
+
+        dash.ticksLeft--;
+        if (dash.ticksLeft <= 0) {
+          if (dash.damageOnArrive) {
+            const t = this.findUnit(dash.damageOnArrive.targetId);
+            if (t && t.alive) {
+              this.applyDamage(ch.id, ch.team, t, dash.damageOnArrive.raw, dash.damageOnArrive.type, true, false, events);
+            }
+          }
+          ch.activeDash = null;
+        }
+        continue;
+      }
+
+      // Hard CC overrides movement & attacks
+      if (ch.cc.stunTicks > 0 || ch.cc.airborneTicks > 0) continue;
+
+      if (ch.cc.charmTicks > 0 && ch.cc.charmSourceId !== null) {
+        const src = this.champions.find((x) => x.id === ch.cc.charmSourceId);
+        if (src && src.alive) {
+          const dx = src.x - ch.x;
+          const dy = src.y - ch.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const step = (ch.stats.moveSpeed * 0.45) / TICK_RATE;
+          const res = resolveTerrainWallSlide(ch.x + (dx / d) * step, ch.y + (dy / d) * step, ch.radius);
+          ch.x = quantize(res.x);
+          ch.y = quantize(res.y);
+        }
+        continue;
+      }
+
+      // Keep Garen E zone centered on Garen
+      if (ch.champion === 'garen' && ch.garenESpinTicks > 0) {
+        const gz = this.zones.find((z) => z.kind === 'garen_e' && z.ownerId === ch.id);
+        if (gz) {
+          gz.x = ch.x;
+          gz.y = ch.y;
+        }
+      }
+
+      // Pending basic attack
+      if (ch.pendingAttack) {
+        if (this.tick >= ch.pendingAttack.releaseTick) {
+          const t = this.findUnit(ch.pendingAttack.targetId);
+          if (t && t.alive && (t.kind === 'monster' || t.team !== ch.team) && !(t.kind === 'structure' && t.invulnerable)) {
+            if (dist(ch.x, ch.y, t.x, t.y) <= spec.attackRange + t.radius) {
+              this.releaseChampBasic(ch, t, events);
+            }
+          }
+          ch.pendingAttack = null;
+        }
+        continue;
+      }
+
+      // Move speed
+      const msMult =
+        (ch.garenQMsTicks > 0 ? 1.35 : 1) *
+        (ch.ahriWMsTicks > 0 ? 1.35 : 1) *
+        (ch.cc.slowTicks > 0 ? 1 - ch.cc.slowPct : 1);
+      const stepSpeed = (ch.stats.moveSpeed * msMult) / TICK_RATE;
+
+      // Lux E slow field check
+      for (const z of this.zones) {
+        if (z.kind === 'lux_e' && z.team !== ch.team && dist(ch.x, ch.y, z.x, z.y) <= z.radius) {
+          ch.cc.slowPct = Math.max(ch.cc.slowPct, 0.3);
+          ch.cc.slowTicks = Math.max(ch.cc.slowTicks, 15);
+        }
+      }
+
+      if (ch.order === 'attack_move') {
+        const target = this.findNearestEnemyForChamp(ch, spec.attackRange + 120);
+        if (target && dist(ch.x, ch.y, target.x, target.y) <= spec.attackRange + target.radius) {
+          if (this.tick >= ch.nextAttackReadyTick) {
+            this.startChampBasic(ch, target);
+          }
+          continue;
+        }
+        if (ch.cc.rootTicks <= 0) this.moveAlongWaypoints(ch, stepSpeed);
+      } else if (ch.order === 'move') {
+        if (ch.cc.rootTicks <= 0) this.moveAlongWaypoints(ch, stepSpeed);
+      } else if (ch.order === 'attack') {
+        const t = ch.targetId !== null ? this.findUnit(ch.targetId) : undefined;
+        if (!t || !t.alive || (t.kind === 'structure' && t.invulnerable)) {
+          ch.order = 'idle';
+          ch.targetId = null;
+          continue;
+        }
+        const reach = spec.attackRange + t.radius;
+        if (dist(ch.x, ch.y, t.x, t.y) <= reach) {
+          ch.waypoints = [];
+          if (this.tick >= ch.nextAttackReadyTick) {
+            this.startChampBasic(ch, t);
+          }
+        } else if (ch.cc.rootTicks <= 0) {
+          if (ch.waypoints.length === 0 || distSq(ch.moveGoalX, ch.moveGoalY, t.x, t.y) > 90 * 90) {
+            ch.moveGoalX = t.x;
+            ch.moveGoalY = t.y;
+            ch.waypoints = findRiftPath(ch.x, ch.y, t.x, t.y);
+          }
+          this.moveAlongWaypoints(ch, stepSpeed, true);
+        }
+      }
+    }
+  }
+
+  private moveAlongWaypoints(ch: ChampionEntity, stepSpeed: number, keepOrder = false): void {
+    let rem = stepSpeed;
+    while (rem > 0.01 && ch.waypoints.length > 0) {
+      const wp = ch.waypoints[0]!;
+      const dx = wp.x - ch.x;
+      const dy = wp.y - ch.y;
+      const d = Math.hypot(dx, dy);
+      if (d <= rem) {
+        const res = resolveTerrainWallSlide(wp.x, wp.y, ch.radius);
+        ch.x = res.x;
+        ch.y = res.y;
+        rem -= d;
+        ch.waypoints.shift();
+      } else {
+        ch.facingX = dx / d;
+        ch.facingY = dy / d;
+        const res = resolveTerrainWallSlide(ch.x + (dx / d) * rem, ch.y + (dy / d) * rem, ch.radius);
+        ch.x = res.x;
+        ch.y = res.y;
+        rem = 0;
+      }
+    }
+    ch.x = quantize(ch.x);
+    ch.y = quantize(ch.y);
+    if (!keepOrder && ch.waypoints.length === 0) ch.order = 'idle';
+  }
+
+  private startChampBasic(ch: ChampionEntity, target: AnyUnit): void {
+    const spec = CHAMPION_SPECS[ch.champion];
+    const dx = target.x - ch.x;
+    const dy = target.y - ch.y;
+    const len = Math.hypot(dx, dy) || 1;
+    ch.facingX = dx / len;
+    ch.facingY = dy / len;
+    ch.pendingAttack = {
+      targetId: target.id,
+      startTick: this.tick,
+      releaseTick: this.tick + spec.attackWindupTicks
+    };
+  }
+
+  private releaseChampBasic(ch: ChampionEntity, target: AnyUnit, events: SimEvent[]): void {
+    const spec = CHAMPION_SPECS[ch.champion];
+    const period = Math.max(8, Math.round(TICK_RATE / ch.stats.attackSpeed));
+    ch.nextAttackReadyTick = this.tick + period;
+
+    let dmg = ch.stats.ad;
+    // Crit check
+    if (ch.stats.critChance > 0 && target.kind !== 'structure' && this.rng.nextFloat() < ch.stats.critChance) {
+      dmg *= 1.75;
+    }
+
+    // Garen Q empowered strike + Silence
+    if (ch.champion === 'garen' && ch.garenQBuffTicks > 0) {
+      ch.garenQBuffTicks = 0;
+      const qRank = Math.max(1, ch.ranks.q);
+      dmg += 25 + qRank * 22 + ch.stats.ad * 0.45;
+      if (target.kind === 'champion') target.cc.silenceTicks = 45;
+    }
+
+    // Lee Sin Flurry energy restore
+    if (ch.champion === 'lee_sin' && ch.leeFlurryStacks > 0) {
+      ch.leeFlurryStacks--;
+      ch.resource = Math.min(ch.maxResource, ch.resource + 20);
+      if (ch.leeFlurryStacks === 0) this.refreshChampionStats(ch);
+    }
+
+    if (spec.ranged) {
+      this.spawnHoming(ch.id, ch.team, ch.x, ch.y, target.id, spec.boltSpeed / TICK_RATE, 9, dmg, 'physical', false);
+    } else {
+      this.applyDamage(ch.id, ch.team, target, dmg, 'physical', false, false, events);
+      if (ch.stats.lifeSteal > 0) {
+        ch.hp = Math.min(ch.maxHp, ch.hp + Math.round(dmg * ch.stats.lifeSteal));
+      }
+      if (ch.redBuffTicks > 0 && target.kind !== 'structure' && target.alive) {
+        target.cc.slowPct = Math.max(target.cc.slowPct, 0.15);
+        target.cc.slowTicks = Math.max(target.cc.slowTicks, 60);
+      }
+    }
+  }
+
+  private findNearestEnemyForChamp(ch: ChampionEntity, range: number): AnyUnit | null {
+    let best: AnyUnit | null = null;
+    let bestD = range;
+    const consider = (u: AnyUnit) => {
+      if (!u.alive || (u.kind !== 'monster' && u.team === ch.team)) return;
+      if (u.kind === 'structure' && u.invulnerable) return;
+      const d = dist(ch.x, ch.y, u.x, u.y);
+      if (d <= bestD) {
+        best = u;
+        bestD = d;
+      }
+    };
+    for (const c of this.champions) consider(c);
     for (const m of this.minions) consider(m);
     for (const s of this.structures) consider(s);
     return best;
   }
 
-  private updateMinionsMovementAndAttacks(events: SimEvent[]): void {
-    // Sort by ID for deterministic evaluation
-    const activeMinions = this.minions.filter((m) => m.alive).sort((a, b) => a.id - b.id);
-
-    for (const m of activeMinions) {
+  private updateMinions(events: SimEvent[]): void {
+    const baronTeamBoost = (team: Team) => (team === 'blue' ? this.blueBaronTicks > 0 : this.redBaronTicks > 0);
+    for (const m of this.minions) {
       if (!m.alive) continue;
-      const dir = m.team === 'west' ? 1 : -1;
+      this.tickCC(m.cc);
+      if (m.revealTicksLeft > 0) m.revealTicksLeft--;
+      if (m.markedByLeeQTicks > 0) m.markedByLeeQTicks--;
+      if (m.markedByLuxPTicks > 0) m.markedByLuxPTicks--;
+      if (m.cc.stunTicks > 0 || m.cc.airborneTicks > 0) continue;
 
-      // Priority: enemy minions > enemy heroes > unlocked enemy structures in reach
-      const target = this.pickMinionTarget(m);
-      if (target) {
-        m.targetId = target.id;
-        m.pendingAttack = m.pendingAttack ?? null;
-        if (m.pendingAttack && m.pendingAttack.targetId !== target.id) {
-          m.pendingAttack = null;
-        }
-        if (m.pendingAttack) {
-          if (this.tick >= m.pendingAttack.releaseTick) {
-            if (target.alive && dist(m.x, m.y, target.x, target.y) <= m.reach) {
-              m.nextAttackReadyTick = m.pendingAttack.startTick + MINION_PERIOD_TICKS;
-              if (m.minionKind === 'ranged') {
-                this.spawnHomingProjectile({
-                  team: m.team,
-                  sourceId: m.id,
-                  x: m.x,
-                  y: m.y,
-                  speedPerTick: MINION_BOLT_SPEED_PER_SEC / TICK_RATE,
-                  radius: 6,
-                  damage: m.damage,
-                  targetId: target.id,
-                  isHeroBasic: false,
-                  isTowerShot: false
-                });
-              } else {
-                this.applyDamage(m.id, m.team, target, m.damage, false, false, events);
-              }
-            }
-            m.pendingAttack = null;
-          }
-        } else if (this.tick >= m.nextAttackReadyTick) {
-          m.pendingAttack = {
-            targetId: target.id,
-            startTick: this.tick,
-            releaseTick: this.tick + MINION_WINDUP_TICKS
-          };
-        }
-      } else {
-        m.targetId = null;
-        m.pendingAttack = null;
-        const slowMult = m.slowTicksLeft > 0 ? 1 - m.slowPct : 1;
-        m.x = quantize(clamp(m.x + dir * MINION_MOVE_PER_TICK * slowMult, m.radius, WORLD_WIDTH - m.radius));
-        m.facingX = dir;
-        m.facingY = 0;
-      }
-    }
-  }
-
-  private pickMinionTarget(m: MinionEntity): AnyUnit | null {
-    const r2 = m.reach * m.reach;
-
-    // 1. Opposing minions
-    let bestMinion: MinionEntity | null = null;
-    let bestD2 = Infinity;
-    for (const o of this.minions) {
-      if (!o.alive || o.team === m.team) continue;
-      const d2 = distSq(m.x, m.y, o.x, o.y);
-      if (d2 <= r2 && (d2 < bestD2 || (d2 === bestD2 && bestMinion && o.id < bestMinion.id))) {
-        bestMinion = o;
-        bestD2 = d2;
-      }
-    }
-    if (bestMinion) return bestMinion;
-
-    // 2. Opposing heroes (not concealed in mist)
-    for (const h of this.heroes) {
-      if (!h.alive || h.team === m.team) continue;
-      if (this.isConcealedFrom(h, m.team)) continue;
-      if (distSq(m.x, m.y, h.x, h.y) <= r2) return h;
-    }
-
-    // 3. Unlocked opposing structures
-    for (const s of this.structures) {
-      if (!s.alive || s.team === m.team || s.locked) continue;
-      if (distSq(m.x, m.y, s.x, s.y) <= r2) return s;
-    }
-    return null;
-  }
-
-  private updateTowers(events: SimEvent[]): void {
-    for (const s of this.structures) {
-      if (!s.alive || s.structureKind !== 'tower') continue;
-      const r2 = s.range * s.range;
+      const baron = baronTeamBoost(m.team);
+      const reach = m.reach + (baron ? 80 : 0);
+      const dmg = m.damage * (baron ? 1.5 : 1);
 
       let target: AnyUnit | null = null;
-      // Aggro override: enemy hero that damaged defending hero within range
-      if (s.aggroHeroId !== null) {
-        const ag = this.heroes.find((h) => h.id === s.aggroHeroId);
-        if (ag && ag.alive && distSq(s.x, s.y, ag.x, ag.y) <= r2) {
-          target = ag;
+      // 1. Enemy minions, 2. Enemy unlocked structures, 3. Enemy champions
+      let bestD = reach + 80;
+      for (const o of this.minions) {
+        if (!o.alive || o.team === m.team) continue;
+        const d = dist(m.x, m.y, o.x, o.y);
+        if (d <= reach + o.radius && d < bestD) {
+          target = o;
+          bestD = d;
+        }
+      }
+      if (!target) {
+        for (const s of this.structures) {
+          if (!s.alive || s.team === m.team || s.invulnerable) continue;
+          if (dist(m.x, m.y, s.x, s.y) <= reach + s.radius) {
+            target = s;
+            break;
+          }
+        }
+      }
+      if (!target) {
+        for (const c of this.champions) {
+          if (!c.alive || c.team === m.team) continue;
+          if (dist(m.x, m.y, c.x, c.y) <= reach + c.radius) {
+            target = c;
+            break;
+          }
+        }
+      }
+
+      if (target) {
+        m.targetId = target.id;
+        if (this.tick >= m.nextAttackReadyTick) {
+          m.nextAttackReadyTick = this.tick + 32;
+          if (m.minionKind === 'caster' || m.minionKind === 'cannon') {
+            this.spawnHoming(m.id, m.team, m.x, m.y, target.id, 900 / TICK_RATE, 6, dmg, 'physical', false, 'minion_bolt');
+          } else {
+            this.applyDamage(m.id, m.team, target, dmg, 'physical', false, false, events);
+          }
+        }
+      } else if (m.cc.rootTicks <= 0) {
+        const wps = LANE_WAYPOINTS[m.lane];
+        const wp = wps[m.waypointIndex];
+        if (!wp) continue;
+        const dx = wp.x - m.x;
+        const dy = wp.y - m.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 60) {
+          if (m.team === 'blue' && m.waypointIndex < wps.length - 1) m.waypointIndex++;
+          else if (m.team === 'red' && m.waypointIndex > 0) m.waypointIndex--;
         } else {
-          s.aggroHeroId = null;
+          const speed = (m.cc.slowTicks > 0 ? 1 - m.cc.slowPct : 1) * 7.2;
+          m.facingX = dx / d;
+          m.facingY = dy / d;
+          m.x = quantize(m.x + (dx / d) * speed);
+          m.y = quantize(m.y + (dy / d) * speed);
         }
-      }
-
-      // Otherwise nearest enemy minion, then nearest enemy hero
-      if (!target) {
-        let bestD2 = Infinity;
-        for (const m of this.minions) {
-          if (!m.alive || m.team === s.team) continue;
-          const d2 = distSq(s.x, s.y, m.x, m.y);
-          if (d2 <= r2 && (d2 < bestD2 || (d2 === bestD2 && target && m.id < target.id))) {
-            target = m;
-            bestD2 = d2;
-          }
-        }
-      }
-      if (!target) {
-        let bestD2 = Infinity;
-        for (const h of this.heroes) {
-          if (!h.alive || h.team === s.team) continue;
-          if (this.isConcealedFrom(h, s.team)) continue;
-          const d2 = distSq(s.x, s.y, h.x, h.y);
-          if (d2 <= r2 && d2 < bestD2) {
-            target = h;
-            bestD2 = d2;
-          }
-        }
-      }
-
-      s.targetId = target ? target.id : null;
-      if (target && this.tick >= s.nextShotTick) {
-        s.nextShotTick = this.tick + TOWER_PERIOD_TICKS;
-        this.spawnHomingProjectile({
-          team: s.team,
-          sourceId: s.id,
-          x: s.x,
-          y: s.y,
-          speedPerTick: TOWER_BOLT_SPEED_PER_SEC / TICK_RATE,
-          radius: 10,
-          damage: TOWER_DAMAGE,
-          targetId: target.id,
-          isHeroBasic: false,
-          isTowerShot: true
-        });
       }
     }
   }
 
-  private spawnHomingProjectile(opts: {
-    team: Team;
-    sourceId: number;
-    x: number;
-    y: number;
-    speedPerTick: number;
-    radius: number;
-    damage: number;
-    targetId: number;
-    isHeroBasic: boolean;
-    isTowerShot: boolean;
-  }): void {
-    this.projectiles.push({
-      id: this.allocId(),
-      kind: 'homing',
-      team: opts.team,
-      sourceId: opts.sourceId,
-      x: opts.x,
-      y: opts.y,
-      prevX: opts.x,
-      prevY: opts.y,
-      vx: 0,
-      vy: 0,
-      speedPerTick: opts.speedPerTick,
-      radius: opts.radius,
-      damage: opts.damage,
-      targetId: opts.targetId,
-      distanceTraveled: 0,
-      maxRange: 99999,
-      isHeroBasic: opts.isHeroBasic,
-      isTowerShot: opts.isTowerShot,
-      isAbility: false,
-      alive: true
-    });
+  private updateTurrets(_events: SimEvent[]): void {
+    for (const s of this.structures) {
+      if (!s.alive || s.structureKind !== 'turret') continue;
+
+      let target: AnyUnit | null = null;
+      if (s.aggroChampId !== null) {
+        const c = this.champions.find((x) => x.id === s.aggroChampId);
+        if (c && c.alive && dist(s.x, s.y, c.x, c.y) <= s.range) target = c;
+        else {
+          s.aggroChampId = null;
+          s.consecutiveChampHits = 0;
+        }
+      }
+      if (!target) {
+        let bestD = s.range;
+        for (const m of this.minions) {
+          if (!m.alive || m.team === s.team) continue;
+          const d = dist(s.x, s.y, m.x, m.y);
+          if (d <= bestD) {
+            target = m;
+            bestD = d;
+          }
+        }
+      }
+      if (!target) {
+        let bestD = s.range;
+        for (const c of this.champions) {
+          if (!c.alive || c.team === s.team) continue;
+          const d = dist(s.x, s.y, c.x, c.y);
+          if (d <= bestD) {
+            target = c;
+            bestD = d;
+          }
+        }
+      }
+
+      if (!target || target.kind !== 'champion') s.consecutiveChampHits = 0;
+      s.targetId = target ? target.id : null;
+
+      if (target && this.tick >= s.nextShotTick) {
+        s.nextShotTick = this.tick + TURRET_PERIOD_TICKS;
+        const base = TURRET_BASE_DAMAGE[s.tier ?? 'outer'];
+        const ramp = target.kind === 'champion' ? 1 + Math.min(1.2, s.consecutiveChampHits * 0.4) : 1;
+        if (target.kind === 'champion') s.consecutiveChampHits++;
+        this.spawnHoming(
+          s.id,
+          s.team,
+          s.x,
+          s.y,
+          target.id,
+          TURRET_BOLT_SPEED / TICK_RATE,
+          10,
+          base * ramp,
+          'physical',
+          false,
+          'turret_bolt'
+        );
+      }
+    }
+  }
+
+  private updateMonsters(events: SimEvent[]): void {
+    for (const mo of this.monsters) {
+      if (!mo.alive || mo.aggroTargetId === null) continue;
+      const t = this.champions.find((c) => c.id === mo.aggroTargetId);
+      if (!t || !t.alive || dist(mo.homeX, mo.homeY, t.x, t.y) > 580) {
+        mo.aggroTargetId = null;
+        mo.x = mo.homeX;
+        mo.y = mo.homeY;
+        mo.hp = Math.min(mo.maxHp, mo.hp + Math.round(mo.maxHp * 0.25));
+        continue;
+      }
+      if (mo.cc.stunTicks > 0 || mo.cc.airborneTicks > 0) continue;
+      const d = dist(mo.x, mo.y, t.x, t.y);
+      if (d <= mo.radius + t.radius + 75) {
+        if (this.tick >= mo.nextAttackReadyTick) {
+          mo.nextAttackReadyTick = this.tick + 34;
+          this.applyDamage(mo.id, 'red', t, mo.damage, 'physical', false, true, events);
+        }
+      } else {
+        mo.x = quantize(mo.x + ((t.x - mo.x) / d) * 6.5);
+        mo.y = quantize(mo.y + ((t.y - mo.y) / d) * 6.5);
+      }
+    }
   }
 
   private updateProjectiles(events: SimEvent[]): void {
-    this.projectiles.sort((a, b) => a.id - b.id);
-
     for (const p of this.projectiles) {
       if (!p.alive) continue;
-      p.prevX = p.x;
-      p.prevY = p.y;
 
-      if (p.kind === 'homing') {
-        const target = p.targetId !== null ? this.findUnitById(p.targetId) : undefined;
-        if (!target || !target.alive) {
+      if (p.kind === 'homing' || p.kind === 'minion_bolt' || p.kind === 'turret_bolt') {
+        const t = p.targetId !== null ? this.findUnit(p.targetId) : undefined;
+        if (!t || !t.alive) {
           p.alive = false;
           continue;
         }
-        const dx = target.x - p.x;
-        const dy = target.y - p.y;
+        const dx = t.x - p.x;
+        const dy = t.y - p.y;
         const d = Math.hypot(dx, dy);
-        const moveDist = Math.min(d, p.speedPerTick);
-        const nx = d > 1e-6 ? p.x + (dx / d) * moveDist : target.x;
-        const ny = d > 1e-6 ? p.y + (dy / d) * moveDist : target.y;
-        p.vx = nx - p.x;
-        p.vy = ny - p.y;
+        if (d <= p.speedPerTick + t.radius) {
+          p.alive = false;
+          this.applyDamage(p.sourceId, p.team, t, p.damage, p.damageType, p.isAbility, false, events);
+        } else {
+          p.dirX = dx / d;
+          p.dirY = dy / d;
+          p.x = quantize(p.x + p.dirX * p.speedPerTick);
+          p.y = quantize(p.y + p.dirY * p.speedPerTick);
+        }
+        continue;
+      }
 
-        // Check reef collision first (terrain stops bolts; terrain wins ties)
-        let hitReefT: number | null = null;
-        for (const r of REEFS) {
-          const t = segmentVsRect(p.x, p.y, nx, ny, expandRect(r, p.radius));
-          if (t !== null && (hitReefT === null || t < hitReefT)) {
-            hitReefT = t;
+      // Boomerang return step for Ahri Q and Lux W
+      if ((p.kind === 'ahri_q' || p.kind === 'lux_w') && p.returning) {
+        const owner = this.champions.find((c) => c.id === p.sourceId);
+        if (!owner || !owner.alive) {
+          p.alive = false;
+          continue;
+        }
+        const dx = owner.x - p.x;
+        const dy = owner.y - p.y;
+        const d = Math.hypot(dx, dy) || 1;
+        p.dirX = dx / d;
+        p.dirY = dy / d;
+        const nx = p.x + p.dirX * p.speedPerTick;
+        const ny = p.y + p.dirY * p.speedPerTick;
+
+        if (p.kind === 'ahri_q') {
+          this.checkSkillshotHits(p, p.x, p.y, nx, ny, true, events);
+        } else {
+          for (const ally of this.champions) {
+            if (ally.alive && ally.team === p.team && !p.hitIds.includes(ally.id) && segmentVsCircle(p.x, p.y, nx, ny, ally.x, ally.y, ally.radius + p.radius) !== null) {
+              p.hitIds.push(ally.id);
+              ally.shield = Math.max(ally.shield, p.damage);
+              ally.shieldTicks = 75;
+            }
           }
         }
-        const hitTargetT = segmentVsCircle(p.x, p.y, nx, ny, target.x, target.y, target.radius + p.radius);
-
-        if (hitReefT !== null && (hitTargetT === null || hitReefT <= hitTargetT)) {
-          // Only hero bolts are blocked by reefs (tower & minion bolts are unobstructed along lane)
-          if (p.isHeroBasic) {
-            p.alive = false;
-            continue;
-          }
-        }
-
         p.x = quantize(nx);
         p.y = quantize(ny);
-        if (hitTargetT !== null || dist(p.x, p.y, target.x, target.y) <= target.radius + p.radius) {
+        if (d <= p.speedPerTick + owner.radius) {
           p.alive = false;
-          this.applyDamage(p.sourceId, p.team, target, p.damage, p.isAbility, p.isTowerShot, events);
+        }
+        continue;
+      }
+
+      // Linear skillshots
+      const nx = p.x + p.dirX * p.speedPerTick;
+      const ny = p.y + p.dirY * p.speedPerTick;
+
+      // Ezreal R / Ahri Q / Lux W ignore walls; others stop on walls
+      if (p.kind !== 'ezreal_r' && p.kind !== 'ahri_q' && p.kind !== 'lux_w') {
+        if (segmentHitsTerrainWall(p.x, p.y, nx, ny, p.radius * 0.4)) {
+          p.alive = false;
+          continue;
+        }
+      }
+
+      if (p.kind === 'lux_w') {
+        for (const ally of this.champions) {
+          if (ally.alive && ally.team === p.team && !p.hitIds.includes(ally.id) && segmentVsCircle(p.x, p.y, nx, ny, ally.x, ally.y, ally.radius + p.radius) !== null) {
+            p.hitIds.push(ally.id);
+            ally.shield = Math.max(ally.shield, p.damage);
+            ally.shieldTicks = 75;
+          }
         }
       } else {
-        // Linear probe (Sela Q): sweep against expanded reefs and enemy units (not structures)
-        const remain = p.maxRange - p.distanceTraveled;
-        const step = Math.min(p.speedPerTick, remain);
-        const len = Math.hypot(p.vx, p.vy) || 1;
-        const dirX = p.vx / len;
-        const dirY = p.vy / len;
-        const nx = p.x + dirX * step;
-        const ny = p.y + dirY * step;
+        this.checkSkillshotHits(p, p.x, p.y, nx, ny, false, events);
+      }
 
-        let earliestReefT: number | null = null;
-        for (const r of REEFS) {
-          const t = segmentVsRect(p.x, p.y, nx, ny, expandRect(r, p.radius));
-          if (t !== null && (earliestReefT === null || t < earliestReefT)) {
-            earliestReefT = t;
-          }
-        }
-
-        let hitUnit: HeroEntity | MinionEntity | null = null;
-        let earliestUnitT: number | null = null;
-
-        const testUnit = (u: HeroEntity | MinionEntity) => {
-          if (!u.alive || u.team === p.team) return;
-          const t = segmentVsCircle(p.x, p.y, nx, ny, u.x, u.y, u.radius + p.radius);
-          if (t === null) return;
-          if (
-            earliestUnitT === null ||
-            t < earliestUnitT ||
-            (t === earliestUnitT && hitUnit && u.id < hitUnit.id)
-          ) {
-            earliestUnitT = t;
-            hitUnit = u;
-          }
-        };
-        for (const h of this.heroes) testUnit(h);
-        for (const m of this.minions) testUnit(m);
-
-        // Terrain wins ties!
-        if (earliestReefT !== null && (earliestUnitT === null || earliestReefT <= earliestUnitT)) {
-          p.x = quantize(p.x + dirX * step * earliestReefT);
-          p.y = quantize(p.y + dirY * step * earliestReefT);
-          p.alive = false;
-          // Refund half base cooldown (90 ticks) exactly once
-          const owner = this.heroes.find((h) => h.id === p.sourceId);
-          if (owner) {
-            owner.qCooldown = Math.max(0, owner.qCooldown - SELA_Q.reefRefundTicks);
-            events.push({
-              type: 'reef_refund',
-              tick: this.tick,
-              heroId: owner.id,
-              team: owner.team,
-              x: p.x,
-              y: p.y,
-              refundTicks: SELA_Q.reefRefundTicks
-            });
-          }
-        } else if (hitUnit && earliestUnitT !== null) {
-          p.x = quantize(p.x + dirX * step * earliestUnitT);
-          p.y = quantize(p.y + dirY * step * earliestUnitT);
-          p.alive = false;
-          this.applyDamage(p.sourceId, p.team, hitUnit, p.damage, true, false, events);
+      p.x = quantize(nx);
+      p.y = quantize(ny);
+      p.distanceTraveled += p.speedPerTick;
+      if (p.distanceTraveled >= p.maxRange) {
+        if (p.kind === 'ahri_q' || p.kind === 'lux_w') {
+          p.returning = true;
+          p.hitIds = [];
         } else {
-          p.x = quantize(nx);
-          p.y = quantize(ny);
-          p.distanceTraveled += step;
-          if (p.distanceTraveled >= p.maxRange - 1e-4) {
-            p.alive = false;
-          }
+          p.alive = false;
         }
       }
     }
-
     this.projectiles = this.projectiles.filter((p) => p.alive);
+  }
+
+  private checkSkillshotHits(
+    p: ProjectileEntity,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    isReturn: boolean,
+    events: SimEvent[]
+  ): void {
+    const owner = this.champions.find((c) => c.id === p.sourceId);
+
+    const checkUnit = (u: AnyUnit) => {
+      if (!p.alive || !u.alive || (u.kind !== 'monster' && u.team === p.team)) return;
+      if (p.hitIds.includes(u.id)) return;
+      if (u.kind === 'structure' && (p.kind !== 'ezreal_w' || u.invulnerable)) return;
+      if (p.kind === 'ezreal_w' && u.kind === 'minion') return;
+      if (segmentVsCircle(x1, y1, x2, y2, u.x, u.y, u.radius + p.radius) === null) return;
+
+      p.hitIds.push(u.id);
+
+      if (p.kind === 'lee_q') {
+        p.alive = false;
+        this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+        if (owner && u.alive && u.kind !== 'structure') {
+          owner.leeQMarkTargetId = u.id;
+          owner.leeQMarkTicks = 90;
+          u.markedByLeeQOwnerId = owner.id;
+          u.markedByLeeQTicks = 90;
+        }
+      } else if (p.kind === 'ahri_q') {
+        this.applyDamage(p.sourceId, p.team, u, p.damage, isReturn ? 'true' : 'magic', true, false, events);
+      } else if (p.kind === 'ahri_e') {
+        p.alive = false;
+        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+        if (u.kind !== 'structure' && u.alive) {
+          const rank = Math.max(1, owner?.ranks.e ?? 1);
+          u.cc.charmTicks = Math.round((1.1 + rank * 0.15) * TICK_RATE);
+          u.cc.charmSourceId = p.sourceId;
+        }
+      } else if (p.kind === 'ezreal_q') {
+        p.alive = false;
+        this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+        if (owner) {
+          owner.cd.q = Math.max(0, owner.cd.q - 45);
+          owner.cd.w = Math.max(0, owner.cd.w - 45);
+          owner.cd.e = Math.max(0, owner.cd.e - 45);
+          owner.cd.r = Math.max(0, owner.cd.r - 45);
+        }
+      } else if (p.kind === 'ezreal_w') {
+        p.alive = false;
+        if (u.kind !== 'minion') {
+          u.markedByEzrealWOwnerId = p.sourceId;
+          u.markedByEzrealWTicks = 120;
+        }
+      } else if (p.kind === 'ezreal_r') {
+        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+      } else if (p.kind === 'lux_q') {
+        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+        if (u.kind !== 'structure' && u.alive) {
+          u.cc.rootTicks = Math.max(u.cc.rootTicks, 52); // 1.75s root
+          if (owner) {
+            u.markedByLuxPOwnerId = owner.id;
+            u.markedByLuxPTicks = 6 * TICK_RATE;
+          }
+        }
+        if (p.hitIds.length >= 2) p.alive = false;
+      }
+
+      // Ezreal passive stack on ability hit
+      if (owner && owner.champion === 'ezreal' && p.isAbility) {
+        owner.ezrealPassiveStacks = Math.min(5, owner.ezrealPassiveStacks + 1);
+        owner.ezrealPassiveTicks = 6 * TICK_RATE;
+        this.refreshChampionStats(owner);
+      }
+    };
+
+    for (const c of this.champions) checkUnit(c);
+    for (const m of this.minions) checkUnit(m);
+    for (const mo of this.monsters) if (mo.alive) checkUnit(mo);
+    if (p.kind === 'ezreal_w') {
+      for (const s of this.structures) checkUnit(s);
+    }
   }
 
   private applyDamage(
@@ -1509,78 +2377,96 @@ export class Simulation {
     sourceTeam: Team,
     target: AnyUnit,
     raw: number,
+    damageType: 'physical' | 'magic' | 'true',
     isAbility: boolean,
-    isTower: boolean,
+    fromMonster: boolean,
     events: SimEvent[]
   ): void {
     if (!target.alive) return;
-    if (target.kind === 'structure' && target.locked) return;
+    if (target.kind === 'structure' && target.invulnerable) return;
 
-    let effectiveRaw = raw;
-    if (target.kind === 'structure') {
-      if (target.backdoorProtected) {
-        effectiveRaw = raw * STRUCTURE_BACKDOOR_MULT;
+    const srcChamp = !fromMonster ? this.champions.find((c) => c.id === sourceId) : undefined;
+    let dmg = raw;
+
+    // Garen W 30% damage reduction
+    if (target.kind === 'champion' && target.garenWTicks > 0) dmg *= 0.7;
+
+    // Mitigation
+    if (damageType !== 'true') {
+      let resist = 0;
+      if (target.kind === 'champion') {
+        resist = damageType === 'physical' ? target.stats.armor * (1 - target.armorShredPct) : target.stats.mr;
+      } else if (target.kind === 'minion' || target.kind === 'monster') {
+        resist = damageType === 'physical' ? target.armor : 0;
+      }
+      dmg = computeMitigatedDamage(dmg, resist);
+    } else {
+      dmg = Math.max(1, Math.floor(dmg));
+    }
+
+    // Shield absorption
+    let remain = dmg;
+    if (target.kind === 'champion' && target.shield > 0) {
+      const abs = Math.min(target.shield, remain);
+      target.shield -= abs;
+      remain -= abs;
+    }
+
+    target.hp = Math.max(0, target.hp - remain);
+
+    // Reveal attacker in bush on combat
+    if (srcChamp) {
+      srcChamp.revealTicksLeft = Math.max(srcChamp.revealTicksLeft, 45);
+      // Lee Sin W omnivamp
+      if (srcChamp.champion === 'lee_sin' && srcChamp.leeWOmniTicks > 0) {
+        srcChamp.hp = Math.min(srcChamp.maxHp, srcChamp.hp + Math.round(dmg * 0.15));
       }
     }
 
-    const armor = target.kind === 'hero' ? target.armor : 0;
-    const finalDamage = computePhysicalDamage(effectiveRaw, armor);
-    if (finalDamage <= 0) return;
-
-    let remaining = finalDamage;
-    let absorbed = 0;
-
-    if (target.kind === 'hero' && target.shield > 0) {
-      absorbed = Math.min(target.shield, remaining);
-      target.shield -= absorbed;
-      remaining -= absorbed;
+    if (target.kind === 'monster' && srcChamp) {
+      target.aggroTargetId = srcChamp.id;
     }
 
-    target.hp = Math.max(0, target.hp - remaining);
-
-    // Track hero damage dealt & reveal attacker if inside mist
-    const attackerHero = this.heroes.find((h) => h.id === sourceId);
-    if (attackerHero) {
-      attackerHero.damageDealt += finalDamage;
-      if (pointInRect(attackerHero.x, attackerHero.y, MIST_PATCH)) {
-        attackerHero.revealTicksLeft = Math.max(attackerHero.revealTicksLeft, MIST_ATTACK_REVEAL_TICKS);
+    // Trigger Ezreal W Essence Flux detonation!
+    if (srcChamp && target.kind !== 'minion' && target.markedByEzrealWOwnerId === srcChamp.id && target.markedByEzrealWTicks > 0) {
+      target.markedByEzrealWOwnerId = null;
+      target.markedByEzrealWTicks = 0;
+      const wRank = Math.max(1, srcChamp.ranks.w);
+      const wDmg = 70 + wRank * 55 + srcChamp.stats.ad * 0.6 + srcChamp.stats.ap * 0.8;
+      srcChamp.resource = Math.min(srcChamp.maxResource, srcChamp.resource + 60);
+      if (target.alive) {
+        target.hp = Math.max(0, target.hp - Math.round(wDmg));
       }
     }
 
-    events.push({
-      type: 'damage',
-      tick: this.tick,
-      sourceId,
-      sourceTeam,
-      targetId: target.id,
-      targetTeam: target.team,
-      amount: remaining,
-      absorbed,
-      x: target.x,
-      y: target.y,
-      isAbility,
-      isTower
-    });
+    // Trigger Lux Illumination on basic attack
+    if (srcChamp && !isAbility && target.kind !== 'structure' && target.markedByLuxPOwnerId === srcChamp.id && target.markedByLuxPTicks > 0) {
+      target.markedByLuxPOwnerId = null;
+      target.markedByLuxPTicks = 0;
+      const pDmg = 30 + srcChamp.level * 12 + srcChamp.stats.ap * 0.25;
+      if (target.alive) {
+        target.hp = Math.max(0, target.hp - computeMitigatedDamage(pDmg, target.kind === 'champion' ? target.stats.mr : 0));
+      }
+    }
 
-    // Tower champion-aggro trigger: enemy hero damages defending hero while both in tower range
-    if (attackerHero && target.kind === 'hero' && attackerHero.team !== target.team) {
-      const defTower = this.getStructure(target.team, 'tower');
-      if (
-        defTower.alive &&
-        distSq(defTower.x, defTower.y, attackerHero.x, attackerHero.y) <= defTower.range * defTower.range &&
-        distSq(defTower.x, defTower.y, target.x, target.y) <= defTower.range * defTower.range
-      ) {
-        const wasSame = defTower.aggroHeroId === attackerHero.id;
-        defTower.aggroHeroId = attackerHero.id;
-        defTower.aggroExpiresTick = this.tick + TOWER_AGGRO_TICKS;
-        if (!wasSame) {
-          events.push({
-            type: 'tower_aggro',
-            tick: this.tick,
-            towerId: defTower.id,
-            towerTeam: defTower.team,
-            targetHeroId: attackerHero.id
-          });
+    events.push({ type: 'damage', tick: this.tick, sourceId, targetId: target.id, amount: remain, damageType, x: target.x, y: target.y });
+
+    // Record assist & turret aggro
+    if (srcChamp && target.kind === 'champion' && srcChamp.team !== target.team) {
+      target.lastDamagedByChampTick = this.tick;
+      target.lastDamagers = target.lastDamagers.filter((d) => this.tick - d.tick < 300);
+      if (!target.lastDamagers.some((d) => d.champId === srcChamp.id)) {
+        target.lastDamagers.push({ champId: srcChamp.id, tick: this.tick });
+      }
+      for (const s of this.structures) {
+        if (s.alive && s.structureKind === 'turret' && s.team === target.team) {
+          if (dist(s.x, s.y, srcChamp.x, srcChamp.y) <= s.range && dist(s.x, s.y, target.x, target.y) <= s.range) {
+            if (s.aggroChampId !== srcChamp.id) {
+              s.aggroChampId = srcChamp.id;
+              s.aggroExpiresTick = this.tick + TURRET_AGGRO_TICKS;
+              events.push({ type: 'turret_aggro', tick: this.tick, turretId: s.id, targetId: srcChamp.id });
+            }
+          }
         }
       }
     }
@@ -1590,402 +2476,356 @@ export class Simulation {
     }
   }
 
-  private handleKill(
-    killerId: number,
-    killerTeam: Team,
-    victim: AnyUnit,
-    events: SimEvent[]
-  ): void {
-    const rewardKey = `${victim.kind}:${victim.id}:${victim.kind === 'hero' ? victim.deaths : 0}`;
-    if (this.rewardKeys.has(rewardKey)) return;
-    this.rewardKeys.add(rewardKey);
+  private grantXp(ch: ChampionEntity, amount: number): void {
+    ch.xp += amount;
+    while (ch.level < 18 && ch.xp >= (LEVEL_XP[ch.level + 1] ?? 999999)) {
+      ch.level++;
+      ch.skillPoints++;
+      this.refreshChampionStats(ch);
+    }
+  }
 
+  private handleKill(killerId: number, killerTeam: Team, victim: AnyUnit, events: SimEvent[]): void {
     victim.alive = false;
-    let scrapAwarded = 0;
+    const killerChamp = this.champions.find((c) => c.id === killerId);
 
-    const killerHero = this.heroes.find((h) => h.id === killerId);
-
-    if (victim.kind === 'hero') {
+    if (victim.kind === 'champion') {
       victim.deaths++;
-      victim.respawnTick = this.tick + HERO_RESPAWN_TICKS;
-      victim.shield = 0;
-      victim.slowPct = 0;
-      victim.slowTicksLeft = 0;
+      victim.respawnTick = this.tick + respawnTicksForLevel(victim.level);
+      victim.pendingAttack = null;
+      victim.activeDash = null;
       victim.order = 'idle';
       victim.waypoints = [];
-      victim.targetId = null;
-      victim.queuedMove = null;
-      victim.pendingAttack = null;
-      victim.pendingCast = null;
-      victim.activeSlide = null;
-      victim.vx = 0;
-      victim.vy = 0;
-      if (victim.dryDockZoneId !== null) {
-        this.zones = this.zones.filter((z) => z.id !== victim.dryDockZoneId);
-        victim.dryDockZoneId = null;
+      victim.recallEndTick = null;
+      victim.blueBuffTicks = 0;
+      victim.redBuffTicks = 0;
+
+      if (killerTeam === 'blue') this.blueKills++;
+      else this.redKills++;
+
+      const firstBlood = !this.firstBloodClaimed;
+      this.firstBloodClaimed = true;
+      let multiKill = 1;
+
+      if (killerChamp) {
+        killerChamp.kills++;
+        killerChamp.gold += GOLD_REWARDS.championKill + (firstBlood ? 100 : 0);
+        this.grantXp(killerChamp, XP_REWARDS.championBase + victim.level * XP_REWARDS.championPerLevel);
+        if (this.tick - killerChamp.lastKillTick < 300) killerChamp.multiKillCount++;
+        else killerChamp.multiKillCount = 1;
+        killerChamp.lastKillTick = this.tick;
+        multiKill = killerChamp.multiKillCount;
+
+        // Ahri Passive burst heal & R +1 charge!
+        if (killerChamp.champion === 'ahri') {
+          killerChamp.hp = Math.min(killerChamp.maxHp, killerChamp.hp + Math.round(80 + killerChamp.level * 12 + killerChamp.stats.ap * 0.35));
+          if (killerChamp.ahriRWindowTicks > 0) {
+            killerChamp.ahriRCharges = Math.min(3, killerChamp.ahriRCharges + 1);
+          }
+        }
       }
-      if (killerHero) {
-        killerHero.kills++;
-        scrapAwarded = SCRAP_PER_HERO;
-        this.awardScrap(killerHero, scrapAwarded, events);
+
+      // Assists
+      for (const d of victim.lastDamagers) {
+        if (d.champId === killerChamp?.id) continue;
+        const asst = this.champions.find((c) => c.id === d.champId);
+        if (asst && asst.team === killerTeam) {
+          asst.assists++;
+          asst.gold += GOLD_REWARDS.championAssist;
+          this.grantXp(asst, 90);
+        }
       }
+      victim.lastDamagers = [];
+
+      events.push({
+        type: 'kill_champ',
+        tick: this.tick,
+        killerName: killerChamp?.playerName ?? 'Turret',
+        killerChamp: killerChamp?.champion ?? victim.champion,
+        killerTeam,
+        victimChamp: victim.champion,
+        victimTeam: victim.team,
+        firstBlood,
+        multiKill
+      });
     } else if (victim.kind === 'minion') {
-      victim.pendingAttack = null;
-      victim.targetId = null;
-      if (killerHero) {
-        killerHero.lastHits++;
-        scrapAwarded = SCRAP_PER_MINION;
-        this.awardScrap(killerHero, scrapAwarded, events);
+      const gold = GOLD_REWARDS[victim.minionKind];
+      const xp = XP_REWARDS[victim.minionKind];
+      if (killerChamp) {
+        killerChamp.cs++;
+        killerChamp.gold += gold;
+        events.push({ type: 'gold', tick: this.tick, champId: killerChamp.id, amount: gold, x: victim.x, y: victim.y });
+        if (killerChamp.champion === 'ahri') {
+          killerChamp.ahriPassiveCount++;
+          if (killerChamp.ahriPassiveCount >= 6) {
+            killerChamp.ahriPassiveCount = 0;
+            killerChamp.hp = Math.min(killerChamp.maxHp, killerChamp.hp + Math.round(45 + killerChamp.level * 6));
+          }
+        }
+      }
+      for (const c of this.champions) {
+        if (c.alive && c.team === killerTeam && dist(c.x, c.y, victim.x, victim.y) <= XP_RANGE) {
+          this.grantXp(c, xp);
+        }
+      }
+    } else if (victim.kind === 'monster') {
+      const isDragon = victim.campKind === 'dragon';
+      const isBaron = victim.campKind === 'baron';
+      const isBuff = victim.campKind === 'blue_buff' || victim.campKind === 'red_buff';
+      victim.respawnTick = this.tick + (isDragon ? DRAGON_RESPAWN_TICKS : isBaron ? BARON_RESPAWN_TICKS : CAMP_RESPAWN_TICKS);
+
+      if (killerChamp) {
+        killerChamp.cs++;
+        const gold = isBaron ? GOLD_REWARDS.baron : isDragon ? GOLD_REWARDS.dragon : isBuff ? GOLD_REWARDS.buffCamp : GOLD_REWARDS.smallCamp;
+        killerChamp.gold += gold;
+        this.grantXp(killerChamp, isBaron ? XP_REWARDS.baron : isDragon ? XP_REWARDS.dragon : isBuff ? XP_REWARDS.buffCamp : XP_REWARDS.smallCamp);
+        if (victim.campKind === 'blue_buff') killerChamp.blueBuffTicks = BUFF_DURATION_TICKS;
+        if (victim.campKind === 'red_buff') killerChamp.redBuffTicks = BUFF_DURATION_TICKS;
+      }
+
+      if (isDragon) {
+        if (killerTeam === 'blue') this.blueDragons++;
+        else this.redDragons++;
+        for (const c of this.champions) if (c.team === killerTeam) this.refreshChampionStats(c);
+        events.push({ type: 'objective', tick: this.tick, team: killerTeam, kind: 'dragon', x: victim.x, y: victim.y });
+      } else if (isBaron) {
+        if (killerTeam === 'blue') this.blueBaronTicks = BARON_BUFF_TICKS;
+        else this.redBaronTicks = BARON_BUFF_TICKS;
+        for (const c of this.champions) {
+          if (c.team === killerTeam) {
+            c.baronBuffTicks = BARON_BUFF_TICKS;
+            c.gold += 200;
+            this.refreshChampionStats(c);
+          }
+        }
+        events.push({ type: 'objective', tick: this.tick, team: killerTeam, kind: 'baron', x: victim.x, y: victim.y });
       }
     } else if (victim.kind === 'structure') {
-      victim.targetId = null;
-      victim.aggroHeroId = null;
-      if (victim.structureKind === 'tower') {
-        const engine = this.getStructure(victim.team, 'engine');
-        engine.locked = false;
-        events.push({
-          type: 'tower_destroyed',
-          tick: this.tick,
-          team: victim.team,
-          x: victim.x,
-          y: victim.y
-        });
+      if (victim.structureKind === 'inhibitor') {
+        victim.respawnTick = this.tick + INHIB_RESPAWN_TICKS;
+        events.push({ type: 'objective', tick: this.tick, team: killerTeam, kind: 'inhibitor', x: victim.x, y: victim.y });
+      } else if (victim.structureKind === 'turret') {
+        for (const c of this.champions) if (c.team === killerTeam) c.gold += GOLD_REWARDS.turret;
+        events.push({ type: 'objective', tick: this.tick, team: killerTeam, kind: 'turret', x: victim.x, y: victim.y });
       }
-    }
-
-    events.push({
-      type: 'kill',
-      tick: this.tick,
-      killerId,
-      killerTeam,
-      victimId: victim.id,
-      victimKind: victim.kind,
-      victimTeam: victim.team,
-      scrapAwarded,
-      x: victim.x,
-      y: victim.y
-    });
-  }
-
-  private awardScrap(hero: HeroEntity, amount: number, events: SimEvent[]): void {
-    hero.scrap += amount;
-    const targetUpgrades = Math.min(SCRAP_MAX_UPGRADES, Math.floor(hero.scrap / SCRAP_PER_UPGRADE));
-    if (targetUpgrades > hero.upgrades) {
-      hero.upgrades = targetUpgrades;
-      events.push({
-        type: 'scrap_upgrade',
-        tick: this.tick,
-        heroId: hero.id,
-        team: hero.team,
-        upgrades: hero.upgrades,
-        bonusDamage: hero.upgrades * SCRAP_DAMAGE_PER_UPGRADE
-      });
+      this.recomputeInvulnerability();
     }
   }
 
-  private cleanupDeadAndCheckMatchEnd(events: SimEvent[]): void {
-    // Remove dead minions immediately from targeting
+  private cleanupAndCheckEnd(events: SimEvent[]): void {
     this.minions = this.minions.filter((m) => m.alive);
-
-    // Check both engines after resolving the tick (simultaneous destruction = draw)
-    const westEngineAlive = this.getStructure('west', 'engine').alive;
-    const eastEngineAlive = this.getStructure('east', 'engine').alive;
-
-    if (!westEngineAlive && !eastEngineAlive) {
-      this.matchResult = 'draw';
-    } else if (!eastEngineAlive) {
-      this.matchResult = 'west_win';
-    } else if (!westEngineAlive) {
-      this.matchResult = 'east_win';
-    }
-
-    if (this.matchResult !== 'ongoing' && !this.matchEndedEmitted) {
-      this.matchEndedEmitted = true;
-      events.push({
-        type: 'match_end',
-        tick: this.tick,
-        result: this.matchResult
-      });
+    const blueNexus = this.structures.find((s) => s.team === 'blue' && s.structureKind === 'nexus');
+    const redNexus = this.structures.find((s) => s.team === 'red' && s.structureKind === 'nexus');
+    if (redNexus && !redNexus.alive) this.matchResult = 'blue_win';
+    else if (blueNexus && !blueNexus.alive) this.matchResult = 'red_win';
+    if (this.matchResult !== 'ongoing') {
+      events.push({ type: 'match_end', tick: this.tick, result: this.matchResult });
     }
   }
 
-  /**
-   * Produces a team-filtered snapshot strictly stripping concealed enemy positions,
-   * target references, projectiles, and events before serialization.
-   */
-  public getTeamView(observer: Team | 'spectator'): TeamSnapshot {
-    const tide = this.getTideState(this.tick);
-    const concealedIds = new Set<number>();
-
-    if (observer !== 'spectator') {
-      for (const h of this.heroes) {
-        if (h.alive && this.isConcealedFrom(h, observer)) concealedIds.add(h.id);
-      }
-      for (const m of this.minions) {
-        if (m.alive && this.isConcealedFrom(m, observer)) concealedIds.add(m.id);
+  private collectVisionSources(team: Team): VisionSource[] {
+    const out: VisionSource[] = [];
+    for (const c of this.champions) {
+      if (c.alive && c.team === team) {
+        out.push({ x: c.x, y: c.y, radius: VISION_RADIUS.champion, bushId: getBushIdAt(c.x, c.y) });
       }
     }
+    for (const m of this.minions) {
+      if (m.alive && m.team === team) {
+        out.push({ x: m.x, y: m.y, radius: VISION_RADIUS.minion, bushId: getBushIdAt(m.x, m.y) });
+      }
+    }
+    for (const s of this.structures) {
+      if (s.alive && s.team === team) {
+        out.push({ x: s.x, y: s.y, radius: VISION_RADIUS.structure, bushId: null });
+      }
+    }
+    for (const w of this.wards) {
+      if (w.alive && w.team === team) {
+        out.push({ x: w.x, y: w.y, radius: VISION_RADIUS.ward, bushId: getBushIdAt(w.x, w.y) });
+      }
+    }
+    return out;
+  }
 
-    const heroes: HeroView[] = [];
-    for (const h of this.heroes) {
-      if (concealedIds.has(h.id)) continue;
-      const isEnemy = observer !== 'spectator' && h.team !== observer;
-      heroes.push({
-        id: h.id,
-        slot: h.slot,
-        team: h.team,
-        hero: h.hero,
-        isBot: h.isBot,
-        x: h.x,
-        y: h.y,
-        facingX: h.facingX,
-        facingY: h.facingY,
-        radius: h.radius,
-        hp: h.hp,
-        maxHp: h.maxHp,
-        armor: h.armor,
-        shield: h.shield,
-        alive: h.alive,
-        respawnTick: h.respawnTick,
-        kills: h.kills,
-        deaths: h.deaths,
-        lastHits: h.lastHits,
-        scrap: h.scrap,
-        upgrades: h.upgrades,
-        qCooldown: isEnemy ? 0 : h.qCooldown,
-        wCooldown: isEnemy ? 0 : h.wCooldown,
-        slowTicksLeft: h.slowTicksLeft,
-        inActiveTide: h.inActiveTide,
-        concealed:
-          observer !== 'spectator' && h.team === observer && pointInRect(h.x, h.y, MIST_PATCH) && h.revealTicksLeft <= 0,
-        pendingCast: h.pendingCast ? { ...h.pendingCast } : null,
-        pendingAttack: h.pendingAttack ? { ...h.pendingAttack } : null,
-        sliding: h.activeSlide !== null,
-        targetId: h.targetId !== null && !concealedIds.has(h.targetId) ? h.targetId : null
+  public getTeamSnapshot(team: Team, includeEvents = true): RiftSnapshot {
+    const sources = this.collectVisionSources(team);
+    const visibleEnemyIds = new Set<number>();
+
+    const champions: ChampionView[] = [];
+    for (const c of this.champions) {
+      const isAlly = c.team === team;
+      const bushId = getBushIdAt(c.x, c.y);
+      const vis = isAlly || !c.alive || isPointVisibleToSources(c.x, c.y, bushId, c.revealTicksLeft, sources);
+      if (!vis) continue;
+      if (!isAlly) visibleEnemyIds.add(c.id);
+      champions.push({
+        id: c.id,
+        slot: c.slot,
+        team: c.team,
+        role: c.role,
+        champion: c.champion,
+        isBot: c.isBot,
+        playerName: c.playerName,
+        x: c.x,
+        y: c.y,
+        facingX: c.facingX,
+        facingY: c.facingY,
+        radius: c.radius,
+        level: c.level,
+        xp: c.xp,
+        skillPoints: isAlly ? c.skillPoints : 0,
+        ranks: isAlly ? { ...c.ranks } : { q: 0, w: 0, e: 0, r: 0 },
+        hp: c.hp,
+        maxHp: c.maxHp,
+        resource: c.resource,
+        maxResource: c.maxResource,
+        resourceType: c.resourceType,
+        shield: c.shield,
+        stats: c.stats,
+        alive: c.alive,
+        respawnTick: c.respawnTick,
+        kills: c.kills,
+        deaths: c.deaths,
+        assists: c.assists,
+        cs: c.cs,
+        gold: isAlly ? c.gold : 0,
+        items: [...c.items],
+        spellD: c.spellD,
+        spellF: c.spellF,
+        cd: isAlly ? { ...c.cd } : { q: 0, w: 0, e: 0, r: 0, d: 0, f: 0, ward: 0 },
+        recalling: c.recallEndTick !== null,
+        inBush: bushId !== null,
+        garenESpinning: c.garenESpinTicks > 0,
+        charmed: c.cc.charmTicks > 0,
+        stunned: c.cc.stunTicks > 0,
+        rooted: c.cc.rootTicks > 0,
+        silenced: c.cc.silenceTicks > 0,
+        airborne: c.cc.airborneTicks > 0,
+        blueBuff: c.blueBuffTicks > 0,
+        redBuff: c.redBuffTicks > 0,
+        baronBuff: c.baronBuffTicks > 0,
+        leeQMarkActive: isAlly && c.leeQMarkTargetId !== null && c.leeQMarkTicks > 0,
+        ahriRCharges: isAlly ? c.ahriRCharges : 0,
+        luxEActive: isAlly && c.luxEMarkActiveZoneId !== null
       });
     }
 
     const minions: MinionView[] = [];
     for (const m of this.minions) {
-      if (concealedIds.has(m.id)) continue;
+      if (!m.alive) continue;
+      if (m.team !== team && !isPointVisibleToSources(m.x, m.y, getBushIdAt(m.x, m.y), m.revealTicksLeft, sources)) continue;
       minions.push({
         id: m.id,
         minionKind: m.minionKind,
         team: m.team,
         x: m.x,
         y: m.y,
-        facingX: m.facingX,
-        facingY: m.facingY,
         radius: m.radius,
         hp: m.hp,
         maxHp: m.maxHp,
-        alive: m.alive,
-        slowTicksLeft: m.slowTicksLeft,
-        pendingAttackReleaseTick: m.pendingAttack ? m.pendingAttack.releaseTick : null
+        alive: m.alive
       });
     }
 
     const structures: StructureView[] = this.structures.map((s) => ({
       id: s.id,
       structureKind: s.structureKind,
+      tier: s.tier,
       team: s.team,
+      lane: s.lane,
       x: s.x,
       y: s.y,
       radius: s.radius,
       hp: s.hp,
       maxHp: s.maxHp,
       alive: s.alive,
-      locked: s.locked,
+      invulnerable: s.invulnerable,
       range: s.range,
-      targetId: s.targetId !== null && !concealedIds.has(s.targetId) ? s.targetId : null,
-      aggroHeroId: s.aggroHeroId !== null && !concealedIds.has(s.aggroHeroId) ? s.aggroHeroId : null,
-      backdoorProtected: s.backdoorProtected
+      targetId: s.targetId !== null && (s.team === team || visibleEnemyIds.has(s.targetId)) ? s.targetId : null
     }));
 
-    const projectiles: ProjectileView[] = [];
-    for (const p of this.projectiles) {
-      if (observer !== 'spectator' && p.team !== observer) {
-        if (concealedIds.has(p.sourceId) && pointInRect(p.x, p.y, MIST_PATCH)) continue;
-      }
-      projectiles.push({
+    const monsters: MonsterView[] = this.monsters.map((mo) => ({
+      id: mo.id,
+      campId: mo.campId,
+      campKind: mo.campKind,
+      x: mo.x,
+      y: mo.y,
+      radius: mo.radius,
+      hp: mo.hp,
+      maxHp: mo.maxHp,
+      alive: mo.alive,
+      respawnTick: mo.respawnTick
+    }));
+
+    const wards: WardView[] = this.wards
+      .filter((w) => w.team === team)
+      .map((w) => ({ id: w.id, team: w.team, x: w.x, y: w.y, expiresTick: w.expiresTick }));
+
+    const projectiles: ProjectileView[] = this.projectiles
+      .filter((p) => p.team === team || p.kind === 'ezreal_r' || isPointVisibleToSources(p.x, p.y, getBushIdAt(p.x, p.y), 0, sources))
+      .map((p) => ({
         id: p.id,
         kind: p.kind,
         team: p.team,
         x: p.x,
         y: p.y,
-        vx: p.vx,
-        vy: p.vy,
-        radius: p.radius,
-        isTowerShot: p.isTowerShot
-      });
-    }
-
-    const zones: ZoneView[] = this.zones
-      .filter((z) => !concealedIds.has(z.ownerId))
-      .map((z) => ({
-        id: z.id,
-        kind: z.kind,
-        team: z.team,
-        ownerId: z.ownerId,
-        x: z.x,
-        y: z.y,
-        radius: z.radius,
-        expiresTick: z.expiresTick
+        dirX: p.dirX,
+        dirY: p.dirY,
+        radius: p.radius
       }));
 
-    // Filter events referencing concealed enemies
-    const events: SimEvent[] = this.lastTickEvents.filter((ev) => {
-      if (concealedIds.size === 0) return true;
-      switch (ev.type) {
-        case 'damage':
-          return !concealedIds.has(ev.sourceId) && !concealedIds.has(ev.targetId);
-        case 'basic_hit':
-          return !concealedIds.has(ev.sourceId) && !concealedIds.has(ev.targetId);
-        case 'kill':
-          return !concealedIds.has(ev.killerId) && !concealedIds.has(ev.victimId);
-        case 'scrap_upgrade':
-        case 'ability_cast':
-        case 'reef_refund':
-        case 'tide_refund':
-        case 'respawn':
-          return !concealedIds.has(ev.heroId);
-        case 'tower_aggro':
-          return !concealedIds.has(ev.targetHeroId);
-        default:
+    const zones: ZoneView[] = this.zones.map((z) => ({
+      id: z.id,
+      kind: z.kind,
+      team: z.team,
+      x: z.x,
+      y: z.y,
+      dirX: z.dirX,
+      dirY: z.dirY,
+      radius: z.radius,
+      length: z.length,
+      halfWidth: z.halfWidth,
+      expiresTick: z.expiresTick
+    }));
+
+    const pings = this.pings.filter((p) => p.team === team);
+
+    const events = includeEvents
+      ? this.lastTickEvents.filter((ev) => {
+          if (ev.type === 'ping') return ev.team === team;
+          if (ev.type === 'damage') {
+            const targetIsVis =
+              this.champions.some((c) => c.id === ev.targetId && (c.team === team || visibleEnemyIds.has(c.id))) ||
+              this.minions.some((m) => m.id === ev.targetId && m.team === team) ||
+              this.structures.some((s) => s.id === ev.targetId) ||
+              this.monsters.some((mo) => mo.id === ev.targetId);
+            return targetIsVis;
+          }
           return true;
-      }
-    });
+        })
+      : [];
 
     return {
       tick: this.tick,
-      lastSeq: { ...this.lastSeq },
-      activeTide: tide.activeTide,
-      nextTide: tide.nextTide,
-      tideTelegraph: tide.telegraph,
-      tideSwitchInTicks: tide.switchInTicks,
       matchResult: this.matchResult,
-      heroes,
+      blueKills: this.blueKills,
+      redKills: this.redKills,
+      blueDragons: this.blueDragons,
+      redDragons: this.redDragons,
+      blueBaronTicks: this.blueBaronTicks,
+      redBaronTicks: this.redBaronTicks,
+      lastSeq: { ...this.lastSeq },
+      champions,
       minions,
       structures,
+      monsters,
+      wards,
       projectiles,
       zones,
+      pings,
+      visionSources: sources,
       events
-    };
-  }
-
-  /**
-   * Canonical simulation hash for deterministic Node/Browser replay verification.
-   * Includes cooldowns, pending attacks, combatRng state, and entity states.
-   * Explicitly excludes bot decision state.
-   */
-  public computeCanonicalHash(): string {
-    const h = new Hasher();
-    h.str(RULES_VERSION);
-    h.int(this.tick);
-    h.str(this.matchResult);
-    h.int(this.combatRng.state);
-
-    const tide = this.getTideState(this.tick);
-    h.str(tide.activeTide);
-
-    for (const s of [...this.structures].sort((a, b) => a.id - b.id)) {
-      h.int(s.id);
-      h.int(s.hp);
-      h.bool(s.alive);
-      h.bool(s.locked);
-      h.int(s.nextShotTick);
-      h.int(s.aggroHeroId ?? -1);
-      h.int(s.aggroExpiresTick);
-    }
-
-    for (const hero of [...this.heroes].sort((a, b) => a.id - b.id)) {
-      h.int(hero.id);
-      h.num(hero.x);
-      h.num(hero.y);
-      h.int(hero.hp);
-      h.int(hero.shield);
-      h.bool(hero.alive);
-      h.int(hero.respawnTick);
-      h.int(hero.kills);
-      h.int(hero.deaths);
-      h.int(hero.lastHits);
-      h.int(hero.scrap);
-      h.int(hero.upgrades);
-      h.int(hero.qCooldown);
-      h.int(hero.wCooldown);
-      h.int(hero.nextAttackReadyTick);
-      h.int(hero.slowTicksLeft);
-      h.int(hero.healAccum);
-      h.int(hero.revealTicksLeft);
-      h.str(hero.order);
-      h.int(hero.targetId ?? -1);
-      if (hero.pendingAttack) {
-        h.byte(1);
-        h.int(hero.pendingAttack.targetId);
-        h.int(hero.pendingAttack.startTick);
-        h.int(hero.pendingAttack.releaseTick);
-      } else {
-        h.byte(0);
-      }
-      if (hero.pendingCast) {
-        h.byte(1);
-        h.str(hero.pendingCast.ability);
-        h.int(hero.pendingCast.releaseTick);
-        h.num(hero.pendingCast.dirX);
-        h.num(hero.pendingCast.dirY);
-      } else {
-        h.byte(0);
-      }
-      if (hero.activeSlide) {
-        h.byte(1);
-        h.int(hero.activeSlide.ticksLeft);
-        h.bool(hero.activeSlide.crossedActiveTide);
-      } else {
-        h.byte(0);
-      }
-    }
-
-    for (const m of [...this.minions].sort((a, b) => a.id - b.id)) {
-      h.int(m.id);
-      h.num(m.x);
-      h.num(m.y);
-      h.int(m.hp);
-      h.bool(m.alive);
-      h.int(m.nextAttackReadyTick);
-      h.int(m.slowTicksLeft);
-    }
-
-    for (const p of [...this.projectiles].sort((a, b) => a.id - b.id)) {
-      h.int(p.id);
-      h.num(p.x);
-      h.num(p.y);
-      h.bool(p.alive);
-      h.num(p.distanceTraveled);
-    }
-
-    for (const z of [...this.zones].sort((a, b) => a.id - b.id)) {
-      h.int(z.id);
-      h.num(z.x);
-      h.num(z.y);
-      h.int(z.expiresTick);
-    }
-
-    return h.hex();
-  }
-
-  public exportReplay(): ReplayData {
-    return {
-      rulesVersion: RULES_VERSION,
-      seed: this.seed,
-      slots: [
-        { ...this.slots[0] },
-        { ...this.slots[1] }
-      ],
-      commands: this.replayCommands.map((c) => ({ ...c })),
-      checkpoints: this.replayCheckpoints.map((cp) => ({ ...cp })),
-      finalTick: Math.max(0, this.tick - 1),
-      finalHash: this.computeCanonicalHash(),
-      result: this.matchResult
     };
   }
 }

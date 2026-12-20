@@ -1,11 +1,30 @@
-import type { HeroId, SlotId, Team, Vec2 } from './constants.js';
+import type { ChampionId, Lane, Role, SlotId, SummonerSpellId, Team, Vec2 } from './constants.js';
 
-export type TideStrip = 'north' | 'south';
-export type MatchResult = 'ongoing' | 'west_win' | 'east_win' | 'draw';
-export type StructureKind = 'tower' | 'engine';
-export type MinionKind = 'melee' | 'ranged';
+export type MatchResult = 'ongoing' | 'blue_win' | 'red_win';
+export type StructureKind = 'turret' | 'inhibitor' | 'nexus';
+export type TurretTier = 'outer' | 'inner' | 'inhib_turret' | 'nexus_turret';
+export type MinionKind = 'melee' | 'caster' | 'cannon' | 'super';
+export type CampKind = 'blue_buff' | 'red_buff' | 'wolves' | 'raptors' | 'dragon' | 'baron';
+export type PingKind = 'danger' | 'omw' | 'missing' | 'assist';
+export type AbilityKey = 'q' | 'w' | 'e' | 'r';
 
-export type CommandIntent = 'move' | 'attack' | 'attack_move' | 'stop' | 'cast_q' | 'cast_w';
+export type CommandIntent =
+  | 'move'
+  | 'attack'
+  | 'attack_move'
+  | 'stop'
+  | 'cast_q'
+  | 'cast_w'
+  | 'cast_e'
+  | 'cast_r'
+  | 'cast_d'
+  | 'cast_f'
+  | 'ward'
+  | 'recall'
+  | 'level_up'
+  | 'buy_item'
+  | 'sell_item'
+  | 'ping';
 
 export interface PlayerCommand {
   slot: SlotId;
@@ -14,6 +33,10 @@ export interface PlayerCommand {
   x?: number;
   y?: number;
   targetId?: number;
+  ability?: AbilityKey;
+  itemId?: string;
+  itemSlot?: number;
+  pingKind?: PingKind;
 }
 
 export interface ScheduledCommand extends PlayerCommand {
@@ -22,8 +45,23 @@ export interface ScheduledCommand extends PlayerCommand {
 
 export interface SlotConfig {
   team: Team;
-  hero: HeroId;
+  role: Role;
+  champion: ChampionId;
   isBot: boolean;
+  spellD: SummonerSpellId;
+  spellF: SummonerSpellId;
+  playerName?: string;
+}
+
+export interface CCState {
+  stunTicks: number;
+  rootTicks: number;
+  silenceTicks: number;
+  slowPct: number;
+  slowTicks: number;
+  charmTicks: number;
+  charmSourceId: number | null;
+  airborneTicks: number;
 }
 
 export interface PendingAttack {
@@ -32,72 +70,134 @@ export interface PendingAttack {
   releaseTick: number;
 }
 
-export interface PendingCast {
-  ability: 'q' | 'w';
-  startTick: number;
-  releaseTick: number;
-  dirX: number;
-  dirY: number;
+export interface ActiveDash {
   targetX: number;
   targetY: number;
-}
-
-export interface ActiveSlide {
-  startX: number;
-  startY: number;
   dirX: number;
   dirY: number;
-  stepDist: number;
+  speedPerTick: number;
   ticksLeft: number;
-  crossedActiveTide: boolean;
-  hitWall: boolean;
+  damageOnArrive?: { targetId: number; raw: number; type: 'physical' | 'magic' };
+  knockbackTargetId?: number;
+  passThroughDamage?: boolean;
+  hitIds?: number[];
 }
 
-export interface HeroEntity {
+export interface PendingBeam {
+  ability: 'r';
+  ownerId: number;
+  team: Team;
+  ox: number;
+  oy: number;
+  dirX: number;
+  dirY: number;
+  length: number;
+  halfWidth: number;
+  fireTick: number;
+  damage: number;
+  kind: 'ezreal_r' | 'lux_r';
+}
+
+export interface ComputedStats {
+  maxHp: number;
+  maxResource: number;
+  ad: number;
+  ap: number;
+  armor: number;
+  mr: number;
+  attackSpeed: number;
+  moveSpeed: number;
+  abilityHaste: number;
+  critChance: number;
+  lifeSteal: number;
+}
+
+export interface ChampionEntity {
   id: number;
-  kind: 'hero';
+  kind: 'champion';
   slot: SlotId;
   team: Team;
-  hero: HeroId;
+  role: Role;
+  champion: ChampionId;
   isBot: boolean;
+  playerName: string;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
   facingX: number;
   facingY: number;
   radius: number;
+  level: number;
+  xp: number;
+  skillPoints: number;
+  ranks: Record<AbilityKey, number>;
   hp: number;
   maxHp: number;
-  armor: number;
+  resource: number;
+  maxResource: number;
+  resourceType: 'none' | 'mana' | 'energy';
   shield: number;
+  shieldTicks: number;
+  stats: ComputedStats;
   alive: boolean;
   respawnTick: number;
   kills: number;
   deaths: number;
-  lastHits: number;
-  scrap: number;
-  upgrades: number;
-  damageDealt: number;
-  qCooldown: number;
-  wCooldown: number;
+  assists: number;
+  cs: number;
+  gold: number;
+  items: (string | null)[]; // 6 slots
+  spellD: SummonerSpellId;
+  spellF: SummonerSpellId;
+  cd: { q: number; w: number; e: number; r: number; d: number; f: number; ward: number };
   nextAttackReadyTick: number;
-  slowPct: number;
-  slowTicksLeft: number;
-  healAccum: number;
-  revealTicksLeft: number;
-  // Orders (internal simulation state)
+  pendingAttack: PendingAttack | null;
+  activeDash: ActiveDash | null;
+  cc: CCState;
+  recallEndTick: number | null;
   order: 'idle' | 'move' | 'attack' | 'attack_move';
   waypoints: Vec2[];
   targetId: number | null;
   moveGoalX: number;
   moveGoalY: number;
-  queuedMove: { x: number; y: number } | null;
-  pendingAttack: PendingAttack | null;
-  pendingCast: PendingCast | null;
-  activeSlide: ActiveSlide | null;
-  dryDockZoneId: number | null;
-  inActiveTide: boolean;
+  revealTicksLeft: number;
+  lastDamagedByChampTick: number;
+  lastDamagers: Array<{ champId: number; tick: number }>;
+  multiKillCount: number;
+  lastKillTick: number;
+  // Buffs & passive states
+  blueBuffTicks: number;
+  redBuffTicks: number;
+  baronBuffTicks: number;
+  igniteTicks: number;
+  igniteSourceId: number | null;
+  igniteDps: number;
+  armorShredPct: number;
+  armorShredTicks: number;
+  // Champion-specific mechanics
+  garenQBuffTicks: number;
+  garenQMsTicks: number;
+  garenWTicks: number;
+  garenESpinTicks: number;
+  garenETickAccum: number;
+  leeFlurryStacks: number;
+  leeQMarkTargetId: number | null;
+  leeQMarkTicks: number;
+  leeWOmniTicks: number;
+  ahriPassiveCount: number;
+  ahriWMsTicks: number;
+  ahriRCharges: number;
+  ahriRWindowTicks: number;
+  ezrealPassiveStacks: number;
+  ezrealPassiveTicks: number;
+  ezrealWMarkTargetId: number | null; // stored on target too
+  luxEMarkActiveZoneId: number | null;
+  // Marks placed ON this unit
+  markedByLeeQOwnerId: number | null;
+  markedByLeeQTicks: number;
+  markedByEzrealWOwnerId: number | null;
+  markedByEzrealWTicks: number;
+  markedByLuxPOwnerId: number | null;
+  markedByLuxPTicks: number;
 }
 
 export interface MinionEntity {
@@ -105,6 +205,8 @@ export interface MinionEntity {
   kind: 'minion';
   minionKind: MinionKind;
   team: Team;
+  lane: Lane;
+  waypointIndex: number;
   x: number;
   y: number;
   facingX: number;
@@ -114,67 +216,140 @@ export interface MinionEntity {
   maxHp: number;
   damage: number;
   reach: number;
+  armor: number;
   alive: boolean;
   targetId: number | null;
   nextAttackReadyTick: number;
   pendingAttack: PendingAttack | null;
-  slowPct: number;
-  slowTicksLeft: number;
+  cc: CCState;
   revealTicksLeft: number;
+  markedByLeeQOwnerId: number | null;
+  markedByLeeQTicks: number;
+  markedByLuxPOwnerId: number | null;
+  markedByLuxPTicks: number;
 }
 
 export interface StructureEntity {
   id: number;
   kind: 'structure';
   structureKind: StructureKind;
+  tier?: TurretTier;
   team: Team;
+  lane?: Lane;
   x: number;
   y: number;
   radius: number;
   hp: number;
   maxHp: number;
   alive: boolean;
-  locked: boolean;
+  invulnerable: boolean;
+  respawnTick: number; // for inhibitors
   range: number;
   nextShotTick: number;
   targetId: number | null;
-  aggroHeroId: number | null;
+  aggroChampId: number | null;
   aggroExpiresTick: number;
-  backdoorProtected: boolean;
+  consecutiveChampHits: number;
+  markedByEzrealWOwnerId: number | null;
+  markedByEzrealWTicks: number;
+}
+
+export interface JungleMonsterEntity {
+  id: number;
+  kind: 'monster';
+  campId: string;
+  campKind: CampKind;
+  teamSide: Team | 'neutral';
+  homeX: number;
+  homeY: number;
+  x: number;
+  y: number;
+  facingX: number;
+  facingY: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  armor: number;
+  alive: boolean;
+  respawnTick: number;
+  aggroTargetId: number | null;
+  nextAttackReadyTick: number;
+  cc: CCState;
+  markedByLeeQOwnerId: number | null;
+  markedByLeeQTicks: number;
+  markedByEzrealWOwnerId: number | null;
+  markedByEzrealWTicks: number;
+  markedByLuxPOwnerId: number | null;
+  markedByLuxPTicks: number;
+}
+
+export interface WardEntity {
+  id: number;
+  kind: 'ward';
+  team: Team;
+  ownerId: number;
+  x: number;
+  y: number;
+  expiresTick: number;
+  alive: boolean;
 }
 
 export interface ProjectileEntity {
   id: number;
-  kind: 'homing' | 'probe';
+  kind:
+    | 'homing'
+    | 'lee_q'
+    | 'ahri_q'
+    | 'ahri_e'
+    | 'ezreal_q'
+    | 'ezreal_w'
+    | 'ezreal_r'
+    | 'lux_q'
+    | 'lux_w'
+    | 'minion_bolt'
+    | 'turret_bolt';
   team: Team;
   sourceId: number;
   x: number;
   y: number;
-  prevX: number;
-  prevY: number;
-  vx: number;
-  vy: number;
+  dirX: number;
+  dirY: number;
   speedPerTick: number;
   radius: number;
   damage: number;
+  damageType: 'physical' | 'magic' | 'true';
   targetId: number | null;
   distanceTraveled: number;
   maxRange: number;
-  isHeroBasic: boolean;
-  isTowerShot: boolean;
+  returning: boolean;
+  hitIds: number[];
   isAbility: boolean;
   alive: boolean;
 }
 
 export interface ZoneEntity {
   id: number;
-  kind: 'dry_dock';
+  kind: 'lux_e' | 'garen_e' | 'lux_r_telegraph' | 'ezreal_r_telegraph';
   team: Team;
   ownerId: number;
   x: number;
   y: number;
+  dirX?: number;
+  dirY?: number;
   radius: number;
-  shieldAmount: number;
+  length?: number;
+  halfWidth?: number;
+  damage?: number;
+  expiresTick: number;
+}
+
+export interface PingNotice {
+  id: number;
+  team: Team;
+  kind: PingKind;
+  x: number;
+  y: number;
   expiresTick: number;
 }
 
@@ -183,96 +358,84 @@ export type SimEvent =
       type: 'damage';
       tick: number;
       sourceId: number;
-      sourceTeam: Team;
       targetId: number;
-      targetTeam: Team;
       amount: number;
-      absorbed: number;
+      damageType: 'physical' | 'magic' | 'true';
       x: number;
       y: number;
-      isAbility: boolean;
-      isTower: boolean;
     }
   | {
-      type: 'kill';
+      type: 'heal';
       tick: number;
-      killerId: number;
+      targetId: number;
+      amount: number;
+      x: number;
+      y: number;
+    }
+  | {
+      type: 'gold';
+      tick: number;
+      champId: number;
+      amount: number;
+      x: number;
+      y: number;
+    }
+  | {
+      type: 'kill_champ';
+      tick: number;
+      killerName: string;
+      killerChamp: ChampionId;
       killerTeam: Team;
-      victimId: number;
-      victimKind: 'hero' | 'minion' | 'structure';
+      victimChamp: ChampionId;
       victimTeam: Team;
-      scrapAwarded: number;
+      firstBlood: boolean;
+      multiKill: number;
+    }
+  | {
+      type: 'objective';
+      tick: number;
+      team: Team;
+      kind: 'turret' | 'inhibitor' | 'dragon' | 'baron';
       x: number;
       y: number;
     }
   | {
-      type: 'scrap_upgrade';
+      type: 'cast';
       tick: number;
-      heroId: number;
+      champId: number;
+      champion: ChampionId;
       team: Team;
-      upgrades: number;
-      bonusDamage: number;
-    }
-  | {
-      type: 'tower_aggro';
-      tick: number;
-      towerId: number;
-      towerTeam: Team;
-      targetHeroId: number;
-    }
-  | {
-      type: 'tower_destroyed';
-      tick: number;
-      team: Team;
+      ability: AbilityKey | 'flash' | 'ignite' | 'smite' | 'ward';
       x: number;
       y: number;
+      dirX?: number;
+      dirY?: number;
     }
   | {
-      type: 'ability_cast';
+      type: 'beam_fire';
       tick: number;
-      heroId: number;
       team: Team;
-      ability: 'q' | 'w';
-      x: number;
-      y: number;
+      kind: 'lux_r';
+      ox: number;
+      oy: number;
       dirX: number;
       dirY: number;
+      length: number;
+      halfWidth: number;
     }
   | {
-      type: 'reef_refund';
+      type: 'ping';
       tick: number;
-      heroId: number;
       team: Team;
-      x: number;
-      y: number;
-      refundTicks: number;
-    }
-  | {
-      type: 'tide_refund';
-      tick: number;
-      heroId: number;
-      team: Team;
-      x: number;
-      y: number;
-      refundTicks: number;
-    }
-  | {
-      type: 'respawn';
-      tick: number;
-      heroId: number;
-      team: Team;
+      pingKind: PingKind;
       x: number;
       y: number;
     }
   | {
-      type: 'basic_hit';
+      type: 'turret_aggro';
       tick: number;
-      sourceId: number;
-      team: Team;
+      turretId: number;
       targetId: number;
-      x: number;
-      y: number;
-      ranged: boolean;
     }
   | {
       type: 'match_end';
@@ -280,38 +443,62 @@ export type SimEvent =
       result: MatchResult;
     };
 
-/** Wire-safe hero view exposed in TeamSnapshot (never includes concealed enemy data). */
-export interface HeroView {
+export interface VisionSource {
+  x: number;
+  y: number;
+  radius: number;
+  bushId: number | null;
+}
+
+export interface ChampionView {
   id: number;
   slot: SlotId;
   team: Team;
-  hero: HeroId;
+  role: Role;
+  champion: ChampionId;
   isBot: boolean;
+  playerName: string;
   x: number;
   y: number;
   facingX: number;
   facingY: number;
   radius: number;
+  level: number;
+  xp: number;
+  skillPoints: number;
+  ranks: Record<AbilityKey, number>;
   hp: number;
   maxHp: number;
-  armor: number;
+  resource: number;
+  maxResource: number;
+  resourceType: 'none' | 'mana' | 'energy';
   shield: number;
+  stats: ComputedStats;
   alive: boolean;
   respawnTick: number;
   kills: number;
   deaths: number;
-  lastHits: number;
-  scrap: number;
-  upgrades: number;
-  qCooldown: number;
-  wCooldown: number;
-  slowTicksLeft: number;
-  inActiveTide: boolean;
-  concealed: boolean;
-  pendingCast: PendingCast | null;
-  pendingAttack: PendingAttack | null;
-  sliding: boolean;
-  targetId: number | null;
+  assists: number;
+  cs: number;
+  gold: number;
+  items: (string | null)[];
+  spellD: SummonerSpellId;
+  spellF: SummonerSpellId;
+  cd: { q: number; w: number; e: number; r: number; d: number; f: number; ward: number };
+  recalling: boolean;
+  inBush: boolean;
+  garenESpinning: boolean;
+  charmed: boolean;
+  stunned: boolean;
+  rooted: boolean;
+  silenced: boolean;
+  airborne: boolean;
+  blueBuff: boolean;
+  redBuff: boolean;
+  baronBuff: boolean;
+  leeQMarkActive: boolean;
+  ahriRCharges: number;
+  luxEActive: boolean;
 }
 
 export interface MinionView {
@@ -320,85 +507,94 @@ export interface MinionView {
   team: Team;
   x: number;
   y: number;
-  facingX: number;
-  facingY: number;
   radius: number;
   hp: number;
   maxHp: number;
   alive: boolean;
-  slowTicksLeft: number;
-  pendingAttackReleaseTick: number | null;
 }
 
 export interface StructureView {
   id: number;
   structureKind: StructureKind;
+  tier?: TurretTier;
   team: Team;
+  lane?: Lane;
   x: number;
   y: number;
   radius: number;
   hp: number;
   maxHp: number;
   alive: boolean;
-  locked: boolean;
+  invulnerable: boolean;
   range: number;
   targetId: number | null;
-  aggroHeroId: number | null;
-  backdoorProtected: boolean;
+}
+
+export interface MonsterView {
+  id: number;
+  campId: string;
+  campKind: CampKind;
+  x: number;
+  y: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnTick: number;
+}
+
+export interface WardView {
+  id: number;
+  team: Team;
+  x: number;
+  y: number;
+  expiresTick: number;
 }
 
 export interface ProjectileView {
   id: number;
-  kind: 'homing' | 'probe';
+  kind: ProjectileEntity['kind'];
   team: Team;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
+  dirX: number;
+  dirY: number;
   radius: number;
-  isTowerShot: boolean;
 }
 
 export interface ZoneView {
   id: number;
-  kind: 'dry_dock';
+  kind: ZoneEntity['kind'];
   team: Team;
-  ownerId: number;
   x: number;
   y: number;
+  dirX?: number;
+  dirY?: number;
   radius: number;
+  length?: number;
+  halfWidth?: number;
   expiresTick: number;
 }
 
-export interface TeamSnapshot {
+export interface RiftSnapshot {
   tick: number;
-  lastSeq: Record<SlotId, number>;
-  activeTide: TideStrip;
-  nextTide: TideStrip;
-  tideTelegraph: boolean;
-  tideSwitchInTicks: number;
   matchResult: MatchResult;
-  heroes: HeroView[];
+  blueKills: number;
+  redKills: number;
+  blueDragons: number;
+  redDragons: number;
+  blueBaronTicks: number;
+  redBaronTicks: number;
+  lastSeq: Record<number, number>;
+  champions: ChampionView[];
   minions: MinionView[];
   structures: StructureView[];
+  monsters: MonsterView[];
+  wards: WardView[];
   projectiles: ProjectileView[];
   zones: ZoneView[];
+  pings: PingNotice[];
+  visionSources: VisionSource[];
   events: SimEvent[];
   resetInterpolation?: boolean;
-}
-
-export interface ReplayCheckpoint {
-  tick: number;
-  hash: string;
-}
-
-export interface ReplayData {
-  rulesVersion: string;
-  seed: number;
-  slots: [SlotConfig, SlotConfig];
-  commands: ScheduledCommand[];
-  checkpoints: ReplayCheckpoint[];
-  finalTick: number;
-  finalHash: string;
-  result: MatchResult;
 }

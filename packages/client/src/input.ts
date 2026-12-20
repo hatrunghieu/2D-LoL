@@ -1,43 +1,29 @@
 import {
   dist,
-  type CommandIntent,
-  type HeroView,
+  type AbilityKey,
   type PlayerCommand,
-  type StructureView,
-  type Team,
-  type TeamSnapshot
+  type RiftSnapshot,
+  type Team
 } from '@glasswake/shared';
 import type { Camera } from './camera.js';
-
-export type CastMode = 'quick' | 'indicator';
 
 export interface GroundMarker {
   x: number;
   y: number;
   kind: 'move' | 'attack';
-  createdAt: number;
+  at: number;
 }
 
-/**
- * Authentic LoL controls bound ONLY during active play:
- * - Suppresses contextmenu only on arena canvas
- * - Right-click ground = Move, Right-click enemy = Attack
- * - A + Left-click = Attack-Move
- * - S = Stop
- * - Q / W = Quick Cast or Indicator preview
- * - Space = Hold to center camera
- * - window.blur cancels active indicator / attack-move cleanly
- */
 export class InputController {
-  public castMode: CastMode = 'quick';
-  public activeIndicator: 'q' | 'w' | null = null;
+  public castMode: 'quick' | 'indicator' = 'quick';
+  public indicatorAbility: AbilityKey | null = null;
   public attackMoveArmed = false;
   public spaceHeld = false;
+  public tabHeld = false;
   public mouseClientX = 0;
   public mouseClientY = 0;
-  public mouseWorldX = 3200;
-  public mouseWorldY = 1200;
-  public hoveredEngine: StructureView | null = null;
+  public mouseWorldX = 4000;
+  public mouseWorldY = 4000;
   public markers: GroundMarker[] = [];
 
   private canvas: HTMLCanvasElement;
@@ -45,141 +31,123 @@ export class InputController {
   private active = false;
   private seq = 0;
   private minimapDragging = false;
-  private getSnapshot: () => TeamSnapshot | null;
-  private getPlayerTeam: () => Team;
+  private getSnap: () => RiftSnapshot | null;
+  private getTeam: () => Team;
   private onCommand: (cmd: Omit<PlayerCommand, 'slot'>) => void;
+  private onToggleShop: () => void;
+  private onToggleLock: () => void;
 
-  private boundContextMenu: (e: MouseEvent) => void;
-  private boundMouseDown: (e: MouseEvent) => void;
-  private boundMouseMove: (e: MouseEvent) => void;
-  private boundMouseUp: (e: MouseEvent) => void;
-  private boundKeyDown: (e: KeyboardEvent) => void;
-  private boundKeyUp: (e: KeyboardEvent) => void;
-  private boundBlur: () => void;
+  private bCtx = (e: MouseEvent) => e.preventDefault();
+  private bMove = (e: MouseEvent) => this.onMouseMove(e);
+  private bDown = (e: MouseEvent) => this.onMouseDown(e);
+  private bUp = (e: MouseEvent) => { if (e.button === 0) this.minimapDragging = false; };
+  private bKeyDown = (e: KeyboardEvent) => this.onKeyDown(e);
+  private bKeyUp = (e: KeyboardEvent) => this.onKeyUp(e);
+  private bBlur = () => {
+    this.indicatorAbility = null;
+    this.attackMoveArmed = false;
+    this.spaceHeld = false;
+    this.tabHeld = false;
+    this.minimapDragging = false;
+  };
 
   constructor(
     canvas: HTMLCanvasElement,
     camera: Camera,
-    getSnapshot: () => TeamSnapshot | null,
-    getPlayerTeam: () => Team,
-    onCommand: (cmd: Omit<PlayerCommand, 'slot'>) => void
+    getSnap: () => RiftSnapshot | null,
+    getTeam: () => Team,
+    onCommand: (cmd: Omit<PlayerCommand, 'slot'>) => void,
+    onToggleShop: () => void,
+    onToggleLock: () => void
   ) {
     this.canvas = canvas;
     this.camera = camera;
-    this.getSnapshot = getSnapshot;
-    this.getPlayerTeam = getPlayerTeam;
+    this.getSnap = getSnap;
+    this.getTeam = getTeam;
     this.onCommand = onCommand;
+    this.onToggleShop = onToggleShop;
+    this.onToggleLock = onToggleLock;
 
-    this.boundContextMenu = (e) => {
-      e.preventDefault();
-    };
-    this.boundMouseMove = (e) => this.handleMouseMove(e);
-    this.boundMouseDown = (e) => this.handleMouseDown(e);
-    this.boundMouseUp = (e) => this.handleMouseUp(e);
-    this.boundKeyDown = (e) => this.handleKeyDown(e);
-    this.boundKeyUp = (e) => this.handleKeyUp(e);
-    this.boundBlur = () => {
-      this.activeIndicator = null;
-      this.attackMoveArmed = false;
-      this.spaceHeld = false;
-      this.minimapDragging = false;
-    };
-
-    canvas.addEventListener('contextmenu', this.boundContextMenu);
-    canvas.addEventListener('mousemove', this.boundMouseMove);
-    canvas.addEventListener('mousedown', this.boundMouseDown);
-    window.addEventListener('mouseup', this.boundMouseUp);
-    window.addEventListener('keydown', this.boundKeyDown);
-    window.addEventListener('keyup', this.boundKeyUp);
-    window.addEventListener('blur', this.boundBlur);
+    canvas.addEventListener('contextmenu', this.bCtx);
+    canvas.addEventListener('mousemove', this.bMove);
+    canvas.addEventListener('mousedown', this.bDown);
+    window.addEventListener('mouseup', this.bUp);
+    window.addEventListener('keydown', this.bKeyDown);
+    window.addEventListener('keyup', this.bKeyUp);
+    window.addEventListener('blur', this.bBlur);
   }
 
   public setActive(active: boolean): void {
     this.active = active;
-    if (!active) {
-      this.activeIndicator = null;
-      this.attackMoveArmed = false;
-      this.spaceHeld = false;
-      this.minimapDragging = false;
-    }
+    if (!active) this.bBlur();
   }
 
-  public updateEdgePan(dtSec: number, playerHero: HeroView | undefined): void {
+  public emit(intent: PlayerCommand['intent'], extra?: Partial<PlayerCommand>): void {
+    this.seq++;
+    this.onCommand({ seq: this.seq, intent, ...extra });
+  }
+
+  public updateCamera(dtSec: number, playerPos?: { x: number; y: number }): void {
     if (!this.active) return;
-    if (this.spaceHeld && playerHero) {
-      this.camera.centerOn(playerHero.x, playerHero.y);
+    if ((this.spaceHeld || this.camera.locked) && playerPos) {
+      this.camera.centerOn(playerPos.x, playerPos.y);
       return;
     }
-    const edge = 24;
-    const speed = 1050 * dtSec;
+    const edge = 26;
+    const speed = 1350 * dtSec;
     let dx = 0;
     let dy = 0;
     if (this.mouseClientX > 0 && this.mouseClientX < edge) dx -= speed;
     else if (this.mouseClientX > this.camera.cssWidth - edge) dx += speed;
     if (this.mouseClientY > 0 && this.mouseClientY < edge) dy -= speed;
     else if (this.mouseClientY > this.camera.cssHeight - edge) dy += speed;
-    if (dx !== 0 || dy !== 0) {
-      this.camera.pan(dx, dy);
-    }
+    if (dx !== 0 || dy !== 0) this.camera.pan(dx, dy);
   }
 
-  private emit(intent: CommandIntent, extra?: { x?: number; y?: number; targetId?: number }): void {
-    this.seq++;
-    this.onCommand({ seq: this.seq, intent, ...extra });
-  }
-
-  private handleMouseMove(e: MouseEvent): void {
-    this.mouseClientX = e.clientX;
-    this.mouseClientY = e.clientY;
-    const w = this.camera.screenToWorld(this.canvas, e.clientX, e.clientY);
-    this.mouseWorldX = w.x;
-    this.mouseWorldY = w.y;
-
-    if (this.minimapDragging && this.active) {
-      const mw = this.camera.screenToMinimapWorld(this.canvas, e.clientX, e.clientY);
-      if (mw) this.camera.centerOn(mw.x, mw.y);
-    }
-
-    // Track hovered locked engine for tooltip
-    const snap = this.getSnapshot();
-    this.hoveredEngine = null;
-    if (snap) {
-      for (const s of snap.structures) {
-        if (s.alive && s.structureKind === 'engine' && dist(w.x, w.y, s.x, s.y) <= s.radius + 16) {
-          this.hoveredEngine = s;
-          break;
-        }
-      }
-    }
-  }
-
-  private findEnemyAt(wx: number, wy: number): { id: number; x: number; y: number } | null {
-    const snap = this.getSnapshot();
+  private findTargetAt(wx: number, wy: number): { id: number; x: number; y: number } | null {
+    const snap = this.getSnap();
     if (!snap) return null;
-    const myTeam = this.getPlayerTeam();
-
-    for (const h of snap.heroes) {
-      if (h.alive && h.team !== myTeam && dist(wx, wy, h.x, h.y) <= h.radius + 16) {
-        return { id: h.id, x: h.x, y: h.y };
-      }
+    const myTeam = this.getTeam();
+    for (const c of snap.champions) {
+      if (c.alive && c.team !== myTeam && dist(wx, wy, c.x, c.y) <= c.radius + 18) return { id: c.id, x: c.x, y: c.y };
+    }
+    for (const mo of snap.monsters) {
+      if (mo.alive && dist(wx, wy, mo.x, mo.y) <= mo.radius + 18) return { id: mo.id, x: mo.x, y: mo.y };
     }
     for (const m of snap.minions) {
-      if (m.alive && m.team !== myTeam && dist(wx, wy, m.x, m.y) <= m.radius + 16) {
-        return { id: m.id, x: m.x, y: m.y };
-      }
+      if (m.alive && m.team !== myTeam && dist(wx, wy, m.x, m.y) <= m.radius + 16) return { id: m.id, x: m.x, y: m.y };
     }
     for (const s of snap.structures) {
-      if (s.alive && !s.locked && s.team !== myTeam && dist(wx, wy, s.x, s.y) <= s.radius + 14) {
+      if (s.alive && !s.invulnerable && s.team !== myTeam && dist(wx, wy, s.x, s.y) <= s.radius + 14) {
         return { id: s.id, x: s.x, y: s.y };
       }
     }
     return null;
   }
 
-  private handleMouseDown(e: MouseEvent): void {
+  private onMouseMove(e: MouseEvent): void {
+    this.mouseClientX = e.clientX;
+    this.mouseClientY = e.clientY;
+    const w = this.camera.screenToWorld(this.canvas, e.clientX, e.clientY);
+    this.mouseWorldX = w.x;
+    this.mouseWorldY = w.y;
+    if (this.minimapDragging && this.active) {
+      const mw = this.camera.screenToMinimapWorld(this.canvas, e.clientX, e.clientY);
+      if (mw) this.camera.centerOn(mw.x, mw.y);
+    }
+  }
+
+  private onMouseDown(e: MouseEvent): void {
     if (!this.active) return;
 
-    // Minimap interaction
+    // Smart ping with Alt+Left Click
+    if (e.button === 0 && e.altKey) {
+      const mw = this.camera.screenToMinimapWorld(this.canvas, e.clientX, e.clientY);
+      const pt = mw ?? this.camera.screenToWorld(this.canvas, e.clientX, e.clientY);
+      this.emit('ping', { pingKind: 'assist', x: pt.x, y: pt.y });
+      return;
+    }
+
     const mm = this.camera.screenToMinimapWorld(this.canvas, e.clientX, e.clientY);
     if (mm) {
       if (e.button === 0) {
@@ -187,7 +155,7 @@ export class InputController {
         this.camera.centerOn(mm.x, mm.y);
       } else if (e.button === 2) {
         this.emit('move', { x: mm.x, y: mm.y });
-        this.markers.push({ x: mm.x, y: mm.y, kind: 'move', createdAt: performance.now() });
+        this.markers.push({ x: mm.x, y: mm.y, kind: 'move', at: performance.now() });
       }
       return;
     }
@@ -197,87 +165,93 @@ export class InputController {
     this.mouseWorldY = w.y;
 
     if (e.button === 2) {
-      // Cancel pending indicator on right-click
-      this.activeIndicator = null;
+      this.indicatorAbility = null;
       this.attackMoveArmed = false;
-      const target = this.findEnemyAt(w.x, w.y);
+      const target = this.findTargetAt(w.x, w.y);
       if (target) {
         this.emit('attack', { targetId: target.id });
-        this.markers.push({ x: target.x, y: target.y, kind: 'attack', createdAt: performance.now() });
+        this.markers.push({ x: target.x, y: target.y, kind: 'attack', at: performance.now() });
       } else {
         this.emit('move', { x: w.x, y: w.y });
-        this.markers.push({ x: w.x, y: w.y, kind: 'move', createdAt: performance.now() });
+        this.markers.push({ x: w.x, y: w.y, kind: 'move', at: performance.now() });
       }
       return;
     }
 
     if (e.button === 0) {
-      if (this.activeIndicator) {
-        const ab = this.activeIndicator;
-        this.activeIndicator = null;
-        this.emit(ab === 'q' ? 'cast_q' : 'cast_w', { x: w.x, y: w.y });
+      if (this.indicatorAbility) {
+        const ab = this.indicatorAbility;
+        this.indicatorAbility = null;
+        const target = this.findTargetAt(w.x, w.y);
+        this.emit(`cast_${ab}` as PlayerCommand['intent'], { x: w.x, y: w.y, targetId: target?.id });
         return;
       }
       if (this.attackMoveArmed) {
         this.attackMoveArmed = false;
         this.emit('attack_move', { x: w.x, y: w.y });
-        this.markers.push({ x: w.x, y: w.y, kind: 'attack', createdAt: performance.now() });
+        this.markers.push({ x: w.x, y: w.y, kind: 'attack', at: performance.now() });
       }
     }
   }
 
-  private handleMouseUp(e: MouseEvent): void {
-    if (e.button === 0) this.minimapDragging = false;
-  }
-
-  private handleKeyDown(e: KeyboardEvent): void {
+  private onKeyDown(e: KeyboardEvent): void {
     if (!this.active) return;
-    if (e.repeat) return;
-    const key = e.key.toLowerCase();
+    const k = e.key.toLowerCase();
 
-    if (key === ' ') {
+    if (k === 'tab') {
       e.preventDefault();
-      this.spaceHeld = true;
+      this.tabHeld = true;
       return;
     }
-    if (key === 's') {
-      this.activeIndicator = null;
-      this.attackMoveArmed = false;
-      this.emit('stop');
+    if (e.repeat) return;
+
+    // Ctrl + Q/W/E/R level up
+    if (e.ctrlKey && (k === 'q' || k === 'w' || k === 'e' || k === 'r')) {
+      e.preventDefault();
+      this.emit('level_up', { ability: k as AbilityKey });
       return;
     }
-    if (key === 'a') {
-      this.activeIndicator = null;
-      this.attackMoveArmed = true;
+
+    if (k === ' ') { e.preventDefault(); this.spaceHeld = true; return; }
+    if (k === 'y') { this.onToggleLock(); return; }
+    if (k === 'p') { this.onToggleShop(); return; }
+    if (k === 'b') { this.emit('recall'); return; }
+    if (k === '4') { this.emit('ward', { x: this.mouseWorldX, y: this.mouseWorldY }); return; }
+    if (k === 's') { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
+    if (k === 'a') { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
+    if (k === 'g') { this.emit('ping', { pingKind: 'danger', x: this.mouseWorldX, y: this.mouseWorldY }); return; }
+    if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; return; }
+
+    if (k === 'd' || k === 'f') {
+      const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
+      this.emit(k === 'd' ? 'cast_d' : 'cast_f', { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
       return;
     }
-    if (key === 'escape') {
-      this.activeIndicator = null;
-      this.attackMoveArmed = false;
-      return;
-    }
-    if (key === 'q' || key === 'w') {
+
+    if (k === 'q' || k === 'w' || k === 'e' || k === 'r') {
       this.attackMoveArmed = false;
       if (this.castMode === 'quick') {
-        this.emit(key === 'q' ? 'cast_q' : 'cast_w', { x: this.mouseWorldX, y: this.mouseWorldY });
+        const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
+        this.emit(`cast_${k}` as PlayerCommand['intent'], { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
       } else {
-        this.activeIndicator = key;
+        this.indicatorAbility = k as AbilityKey;
       }
     }
   }
 
-  private handleKeyUp(e: KeyboardEvent): void {
-    const key = e.key.toLowerCase();
-    if (key === ' ') this.spaceHeld = false;
+  private onKeyUp(e: KeyboardEvent): void {
+    const k = e.key.toLowerCase();
+    if (k === ' ') this.spaceHeld = false;
+    if (k === 'tab') this.tabHeld = false;
   }
 
   public dispose(): void {
-    this.canvas.removeEventListener('contextmenu', this.boundContextMenu);
-    this.canvas.removeEventListener('mousemove', this.boundMouseMove);
-    this.canvas.removeEventListener('mousedown', this.boundMouseDown);
-    window.removeEventListener('mouseup', this.boundMouseUp);
-    window.removeEventListener('keydown', this.boundKeyDown);
-    window.removeEventListener('keyup', this.boundKeyUp);
-    window.removeEventListener('blur', this.boundBlur);
+    this.canvas.removeEventListener('contextmenu', this.bCtx);
+    this.canvas.removeEventListener('mousemove', this.bMove);
+    this.canvas.removeEventListener('mousedown', this.bDown);
+    window.removeEventListener('mouseup', this.bUp);
+    window.removeEventListener('keydown', this.bKeyDown);
+    window.removeEventListener('keyup', this.bKeyUp);
+    window.removeEventListener('blur', this.bBlur);
   }
 }

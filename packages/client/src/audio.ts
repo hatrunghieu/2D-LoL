@@ -1,70 +1,48 @@
-/** Lightweight procedural Web Audio API synthesizer for Glasswake SFX. */
+/** Procedural Web Audio API SFX synthesizer for League 2D. */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
 
-  private ensureContext(): AudioContext | null {
+  private ensure(): AudioContext | null {
     if (this.muted) return null;
-    if (!this.ctx && typeof AudioContext !== 'undefined') {
-      this.ctx = new AudioContext();
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
+    if (!this.ctx && typeof AudioContext !== 'undefined') this.ctx = new AudioContext();
+    if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume();
     return this.ctx;
   }
 
-  private tone(
-    freq: number,
-    endFreq: number,
-    duration: number,
-    type: OscillatorType = 'triangle',
-    gainLevel = 0.08
-  ): void {
-    const ctx = this.ensureContext();
+  private tone(freq: number, endFreq: number, dur: number, type: OscillatorType = 'triangle', vol = 0.06): void {
+    const ctx = this.ensure();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    const t = ctx.currentTime;
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const g = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
-    gain.gain.setValueAtTime(gainLevel, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + duration);
+    osc.frequency.setValueAtTime(freq, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur);
   }
 
-  public playHit(ranged = false): void {
-    if (ranged) this.tone(540, 220, 0.07, 'sine', 0.045);
-    else this.tone(180, 75, 0.09, 'sawtooth', 0.05);
+  public playCast(ab: string): void {
+    if (ab === 'r') this.tone(240, 620, 0.28, 'sawtooth', 0.08);
+    else if (ab === 'flash') this.tone(900, 320, 0.14, 'sine', 0.08);
+    else this.tone(420, 210, 0.11, 'triangle', 0.05);
   }
 
-  public playCast(ability: 'q' | 'w'): void {
-    if (ability === 'q') this.tone(360, 180, 0.14, 'triangle', 0.07);
-    else this.tone(280, 480, 0.16, 'sine', 0.06);
-  }
-
-  public playRefund(): void {
-    this.tone(620, 980, 0.16, 'sine', 0.07);
-  }
-
-  public playScrap(): void {
-    this.tone(880, 1180, 0.1, 'triangle', 0.06);
-  }
-
-  public playTowerAggro(): void {
-    this.tone(720, 460, 0.18, 'square', 0.055);
-  }
-
-  public playMatchEnd(victory: boolean): void {
-    if (victory) {
-      this.tone(440, 660, 0.35, 'triangle', 0.09);
-      setTimeout(() => this.tone(554, 880, 0.45, 'triangle', 0.09), 140);
+  public playGold(): void { this.tone(920, 1280, 0.08, 'triangle', 0.045); }
+  public playPing(): void { this.tone(760, 1020, 0.12, 'sine', 0.06); }
+  public playKill(): void { this.tone(320, 560, 0.22, 'sawtooth', 0.07); }
+  public playAggro(): void { this.tone(680, 420, 0.16, 'square', 0.05); }
+  public playEnd(win: boolean): void {
+    if (win) {
+      this.tone(440, 660, 0.3, 'triangle', 0.08);
+      setTimeout(() => this.tone(660, 880, 0.4, 'triangle', 0.08), 160);
     } else {
-      this.tone(320, 180, 0.45, 'sawtooth', 0.07);
+      this.tone(300, 140, 0.45, 'sawtooth', 0.07);
     }
   }
 }

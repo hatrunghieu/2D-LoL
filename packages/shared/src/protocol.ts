@@ -1,29 +1,54 @@
-import type { HeroId, SlotId, Team } from './constants.js';
-import type { PlayerCommand, TeamSnapshot } from './types.js';
+import type { ChampionId, Role, SlotId, SummonerSpellId, Team } from './constants.js';
+import type { PlayerCommand, RiftSnapshot } from './types.js';
 
 export interface RoomSlotInfo {
   slot: SlotId;
   team: Team;
-  hero: HeroId;
+  role: Role;
+  champion: ChampionId;
   isBot: boolean;
   connected: boolean;
   playerName: string;
+  spellD: SummonerSpellId;
+  spellF: SummonerSpellId;
 }
 
 export interface RoomStateInfo {
   roomCode: string;
   phase: 'lobby' | 'playing' | 'ended';
   seed: number;
-  slots: [RoomSlotInfo, RoomSlotInfo];
+  slots: RoomSlotInfo[]; // 10 slots: 0..4 Blue, 5..9 Red
 }
 
 export type C2SMessage =
-  | { type: 'create_room'; hero: HeroId; team: Team; playerName?: string; seed?: number; vsBot?: boolean }
-  | { type: 'join_room'; roomCode: string; playerName?: string }
+  | {
+      type: 'create_room';
+      champion: ChampionId;
+      team: Team;
+      playerName?: string;
+      spellD?: SummonerSpellId;
+      spellF?: SummonerSpellId;
+      seed?: number;
+    }
+  | {
+      type: 'join_room';
+      roomCode: string;
+      champion?: ChampionId;
+      team?: Team;
+      playerName?: string;
+      spellD?: SummonerSpellId;
+      spellF?: SummonerSpellId;
+    }
   | { type: 'reconnect'; roomCode: string; reconnectToken: string }
-  | { type: 'update_slot'; hero?: HeroId; team?: Team; isBot?: boolean }
+  | {
+      type: 'update_slot';
+      champion?: ChampionId;
+      team?: Team;
+      spellD?: SummonerSpellId;
+      spellF?: SummonerSpellId;
+    }
   | { type: 'start_match' }
-  | { type: 'rematch'; swapHeroes?: boolean }
+  | { type: 'rematch' }
   | { type: 'command'; cmd: Omit<PlayerCommand, 'slot'> }
   | { type: 'request_snapshot' };
 
@@ -38,6 +63,6 @@ export type S2CMessage =
     }
   | { type: 'room_state'; room: RoomStateInfo }
   | { type: 'match_started'; room: RoomStateInfo; slot: SlotId; team: Team }
-  | { type: 'snapshot'; snapshot: TeamSnapshot }
-  | { type: 'opponent_status'; slot: SlotId; connected: boolean; botTakeover: boolean; graceSecondsLeft: number }
+  | { type: 'snapshot'; snapshot: RiftSnapshot }
+  | { type: 'player_status'; slot: SlotId; connected: boolean; botTakeover: boolean; graceSecondsLeft: number }
   | { type: 'error'; message: string };

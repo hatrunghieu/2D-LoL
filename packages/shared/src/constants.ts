@@ -1,14 +1,16 @@
-export const RULES_VERSION = 'glasswake-v1';
+export const RULES_VERSION = 'rift-5v5-v1';
 
 export const TICK_RATE = 30;
 export const TICK_MS = 1000 / TICK_RATE;
-export const WORLD_WIDTH = 6400;
-export const WORLD_HEIGHT = 2400;
-export const MIRROR_X = 3200;
 
-/** Quantize floating-point values to exact 1/1024 increments for cross-runtime hash parity. */
+export const WORLD_SIZE = 8000;
+export const WORLD_WIDTH = WORLD_SIZE;
+export const WORLD_HEIGHT = WORLD_SIZE;
+export const GRID_CELL = 40;
+export const GRID_DIM = WORLD_SIZE / GRID_CELL; // 200 x 200 exact Rift terrain grid
+
 export function quantize(v: number): number {
-  return Math.round(v * 1024) / 1024;
+  return Math.round(v * 64) / 64;
 }
 
 export interface Rect {
@@ -23,201 +25,173 @@ export interface Vec2 {
   readonly y: number;
 }
 
-export type Team = 'west' | 'east';
-export type HeroId = 'brin' | 'sela';
-export type SlotId = 0 | 1;
+export type Team = 'blue' | 'red';
+export type Role = 'top' | 'jungle' | 'mid' | 'adc' | 'support';
+export type Lane = 'top' | 'mid' | 'bot';
+export type ChampionId = 'garen' | 'lee_sin' | 'ahri' | 'ezreal' | 'lux';
+export type SummonerSpellId = 'flash' | 'ignite' | 'smite';
+export type SlotId = number; // 0..4 Blue, 5..9 Red
 
-export const TEAM_SPAWN: Readonly<Record<Team, Vec2>> = {
-  west: { x: 480, y: 1200 },
-  east: { x: 5920, y: 1200 }
+export const ALL_CHAMPIONS: readonly ChampionId[] = ['garen', 'lee_sin', 'ahri', 'ezreal', 'lux'];
+export const ALL_ROLES: readonly Role[] = ['top', 'jungle', 'mid', 'adc', 'support'];
+
+export const ROLE_BY_CHAMPION: Readonly<Record<ChampionId, Role>> = {
+  garen: 'top',
+  lee_sin: 'jungle',
+  ahri: 'mid',
+  ezreal: 'adc',
+  lux: 'support'
 };
 
-export const SPAWN_HEAL_RADIUS = 220;
-/** 10% max HP per second using exact integer accumulator: +maxHp*10 per tick, heal 1 HP per 3000. */
-export const SPAWN_HEAL_PER_SEC_PCT = 10;
-export const SPAWN_HEAL_ACCUM_THRESHOLD = TICK_RATE * 100;
-
-export const ENGINE_POS: Readonly<Record<Team, Vec2>> = {
-  west: { x: 800, y: 1200 },
-  east: { x: 5600, y: 1200 }
+export const CHAMPION_BY_ROLE: Readonly<Record<Role, ChampionId>> = {
+  top: 'garen',
+  jungle: 'lee_sin',
+  mid: 'ahri',
+  adc: 'ezreal',
+  support: 'lux'
 };
-export const ENGINE_MAX_HP = 1800;
-export const ENGINE_RADIUS = 64;
 
-export const TOWER_POS: Readonly<Record<Team, Vec2>> = {
-  west: { x: 1960, y: 1200 },
-  east: { x: 4440, y: 1200 }
-};
-export const TOWER_MAX_HP = 1400;
-export const TOWER_RADIUS = 52;
-export const TOWER_RANGE = 600;
-export const TOWER_DAMAGE = 150;
-export const TOWER_PERIOD_TICKS = 30;
-export const TOWER_AGGRO_TICKS = 60;
-export const STRUCTURE_BACKDOOR_RANGE = 600;
-export const STRUCTURE_BACKDOOR_MULT = 0.2; // 80% reduction when no attacking minion within 600
-export const TOWER_BOLT_SPEED_PER_SEC = 1000;
+export const BLUE_FOUNTAIN: Vec2 = { x: 340, y: 7660 };
+export const RED_FOUNTAIN: Vec2 = { x: 7660, y: 340 };
+export const FOUNTAIN_RADIUS = 380;
+export const FOUNTAIN_HEAL_PCT_PER_SEC = 0.14;
+export const FOUNTAIN_SHOP_RADIUS = 560;
 
-export const WAVE_SPAWN_POS: Readonly<Record<Team, Vec2>> = {
-  west: { x: 1000, y: 1200 },
-  east: { x: 5400, y: 1200 }
-};
-export const WAVE_FIRST_TICK = 8 * TICK_RATE; // 240 ticks (8s)
-export const WAVE_INTERVAL_TICKS = 24 * TICK_RATE; // 720 ticks (24s)
-export const WAVE_SPACING = 55;
-export const MINION_MOVE_PER_TICK = 8;
-export const MINION_PERIOD_TICKS = 30;
-export const MINION_WINDUP_TICKS = 6;
-export const MINION_BOLT_SPEED_PER_SEC = 900;
+export const STARTING_GOLD = 500;
+export const PASSIVE_GOLD_PER_SEC = 3;
+export const XP_RANGE = 950;
 
-export const MELEE_MINION_SPEC = {
-  maxHp: 300,
-  damage: 24,
-  reach: 144,
-  radius: 20,
-  ranged: false
+export const GOLD_REWARDS = {
+  melee: 21,
+  caster: 14,
+  cannon: 60,
+  super: 60,
+  championKill: 300,
+  championAssist: 150,
+  turret: 250,
+  inhibitor: 150,
+  buffCamp: 110,
+  smallCamp: 85,
+  dragon: 250,
+  baron: 300
 } as const;
 
-export const RANGED_MINION_SPEC = {
-  maxHp: 180,
-  damage: 30,
-  reach: 300,
-  radius: 18,
-  ranged: true
+export const XP_REWARDS = {
+  melee: 60,
+  caster: 32,
+  cannon: 95,
+  super: 95,
+  championBase: 140,
+  championPerLevel: 45,
+  buffCamp: 140,
+  smallCamp: 105,
+  dragon: 220,
+  baron: 300
 } as const;
 
-export const REEFS: readonly Rect[] = [
-  { x1: 2700, y1: 760, x2: 3700, y2: 980 },
-  { x1: 2700, y1: 1420, x2: 3700, y2: 1640 }
+/** Total cumulative XP required to reach level (1-indexed; index 1 = 0 XP). */
+export const LEVEL_XP: readonly number[] = [
+  0,
+  0,
+  280,
+  660,
+  1140,
+  1720,
+  2400,
+  3180,
+  4060,
+  5040,
+  6120,
+  7300,
+  8580,
+  9960,
+  11440,
+  13020,
+  14700,
+  16480,
+  18360
 ];
 
-export const TIDE_LANES: Readonly<{ north: Rect; south: Rect }> = {
-  north: { x1: 2650, y1: 520, x2: 3750, y2: 720 },
-  south: { x1: 2650, y1: 1680, x2: 3750, y2: 1880 }
+export const WAVE_FIRST_TICK = 20 * TICK_RATE; // 0:20
+export const WAVE_INTERVAL_TICKS = 28 * TICK_RATE; // every 28s
+export const INHIB_RESPAWN_TICKS = 240 * TICK_RATE; // 4:00
+
+export const TURRET_RANGE = 560;
+export const TURRET_RADIUS = 46;
+export const TURRET_PERIOD_TICKS = 28;
+export const TURRET_AGGRO_TICKS = 75;
+export const TURRET_BOLT_SPEED = 1100;
+export const INHIB_RADIUS = 48;
+export const NEXUS_RADIUS = 72;
+
+export const STRUCTURE_HP = {
+  outer: 2200,
+  inner: 2500,
+  inhib_turret: 2600,
+  nexus_turret: 2400,
+  inhibitor: 2400,
+  nexus: 3600
+} as const;
+
+export const TURRET_BASE_DAMAGE = {
+  outer: 120,
+  inner: 140,
+  inhib_turret: 155,
+  nexus_turret: 165
+} as const;
+
+export const VISION_RADIUS = {
+  champion: 950,
+  minion: 550,
+  structure: 820,
+  ward: 650
+} as const;
+
+export const WARD_DURATION_TICKS = 90 * TICK_RATE; // 90s
+export const WARD_COOLDOWN_TICKS = 60 * TICK_RATE; // 60s
+export const WARD_PLACE_RANGE = 520;
+export const RECALL_TICKS = 6 * TICK_RATE; // 6s (4s with Baron)
+export const BARON_RECALL_TICKS = 4 * TICK_RATE;
+export const BARON_BUFF_TICKS = 150 * TICK_RATE; // 2:30
+export const BUFF_DURATION_TICKS = 110 * TICK_RATE; // 1:50
+
+export const DRAGON_FIRST_TICK = 120 * TICK_RATE; // 2:00
+export const DRAGON_RESPAWN_TICKS = 180 * TICK_RATE; // 3:00
+export const BARON_FIRST_TICK = 420 * TICK_RATE; // 7:00
+export const BARON_RESPAWN_TICKS = 240 * TICK_RATE; // 4:00
+export const CAMP_FIRST_TICK = 25 * TICK_RATE;
+export const CAMP_RESPAWN_TICKS = 75 * TICK_RATE;
+
+export const SUMMONER_SPELLS = {
+  flash: { id: 'flash' as const, name: 'Flash', range: 360, cooldownTicks: 150 * TICK_RATE },
+  ignite: { id: 'ignite' as const, name: 'Ignite', range: 520, cooldownTicks: 110 * TICK_RATE, durationTicks: 150 },
+  smite: { id: 'smite' as const, name: 'Smite', range: 480, cooldownTicks: 45 * TICK_RATE, damage: 600 }
 };
 
-export const TIDE_SPEED_BONUS = 0.35; // +35% MS
-export const TIDE_SWITCH_TICKS = 20 * TICK_RATE; // 600 ticks (20s)
-export const TIDE_TELEGRAPH_TICKS = 2 * TICK_RATE; // 60 ticks (2s)
-
-/** Symmetrical concealed terrain patch for Step 3 hidden-information verification. */
-export const MIST_PATCH: Rect = { x1: 3050, y1: 1920, x2: 3350, y2: 2140 };
-export const MIST_REVEAL_DIST = 140;
-export const MIST_ATTACK_REVEAL_TICKS = 30;
-
-export const HERO_RADIUS = 32;
-export const HERO_RESPAWN_TICKS = 8 * TICK_RATE; // 240 ticks (8s)
-
-export const SCRAP_PER_MINION = 1;
-export const SCRAP_PER_HERO = 3;
-export const SCRAP_PER_UPGRADE = 5;
-export const SCRAP_DAMAGE_PER_UPGRADE = 4;
-export const SCRAP_MAX_UPGRADES = 5;
-
-export interface HeroSpec {
-  readonly id: HeroId;
-  readonly name: string;
-  readonly title: string;
-  readonly maxHp: number;
-  readonly armor: number;
-  readonly speedPerSec: number;
-  readonly basic: {
-    readonly damage: number;
-    readonly reach: number;
-    readonly windupTicks: number;
-    readonly periodTicks: number;
-    readonly ranged: boolean;
-    readonly boltSpeedPerSec: number;
-  };
-  readonly qCooldownTicks: number;
-  readonly wCooldownTicks: number;
-}
-
-export const HERO_SPECS: Readonly<Record<HeroId, HeroSpec>> = {
-  brin: {
-    id: 'brin',
-    name: 'Brin',
-    title: 'Copper Shipwright',
-    maxHp: 1130,
-    armor: 30,
-    speedPerSec: 340,
-    basic: {
-      damage: 68,
-      reach: 150,
-      windupTicks: 6,
-      periodTicks: 27,
-      ranged: false,
-      boltSpeedPerSec: 0
-    },
-    qCooldownTicks: 5 * TICK_RATE, // 150 ticks
-    wCooldownTicks: 10 * TICK_RATE // 300 ticks
-  },
-  sela: {
-    id: 'sela',
-    name: 'Sela',
-    title: 'Tide Surveyor',
-    maxHp: 920,
-    armor: 18,
-    speedPerSec: 320,
-    basic: {
-      damage: 56,
-      reach: 475,
-      windupTicks: 5,
-      periodTicks: 24,
-      ranged: true,
-      boltSpeedPerSec: 1200
-    },
-    qCooldownTicks: 6 * TICK_RATE, // 180 ticks
-    wCooldownTicks: 11 * TICK_RATE // 330 ticks
-  }
-};
-
-export const BRIN_Q = {
-  windupTicks: 9,
-  length: 300,
-  width: 100,
-  halfWidth: 50,
-  damage: 95,
-  slowPct: 0.3,
-  slowTicks: 30
-} as const;
-
-export const BRIN_W = {
-  radius: 185,
-  durationTicks: 60,
-  shield: 100
-} as const;
-
-export const SELA_Q = {
-  windupTicks: 8,
-  radius: 22,
-  speedPerSec: 1000,
-  range: 800,
-  damage: 110,
-  reefRefundTicks: 90
-} as const;
-
-export const SELA_W = {
-  maxDist: 210,
-  durationTicks: 6,
-  tideRefundTicks: 90
-} as const;
-
-export const MAX_SIM_TICKS_SOAK = 20 * 60 * TICK_RATE; // 36,000 ticks (20 min soak ceiling for AI-vs-AI)
+export const HERO_RADIUS = 30;
+export const RECONNECT_GRACE_TICKS = 20 * TICK_RATE;
 export const VIEW_HEIGHT = 900;
 export const VIEW_ASPECT = 16 / 9;
 export const VIEW_WIDTH = VIEW_HEIGHT * VIEW_ASPECT; // 1600
-export const RECONNECT_GRACE_TICKS = 20 * TICK_RATE; // 600 ticks (20s)
 
 export function oppositeTeam(team: Team): Team {
-  return team === 'west' ? 'east' : 'west';
+  return team === 'blue' ? 'red' : 'blue';
 }
 
-export function otherHero(hero: HeroId): HeroId {
-  return hero === 'brin' ? 'sela' : 'brin';
+export function computeMitigatedDamage(raw: number, resist: number): number {
+  const r = Math.max(0, resist);
+  return Math.max(1, Math.floor((raw * 100) / (100 + r)));
 }
 
-export function computePhysicalDamage(raw: number, armor: number): number {
-  const effectiveArmor = Math.max(0, armor);
-  return Math.floor((raw * 100) / (100 + effectiveArmor));
+export function computeCooldownTicks(baseSeconds: number, abilityHaste: number): number {
+  const haste = Math.max(0, abilityHaste);
+  return Math.max(6, Math.round((baseSeconds * TICK_RATE * 100) / (100 + haste)));
+}
+
+export function respawnTicksForLevel(level: number): number {
+  return Math.round((6 + level * 1.4) * TICK_RATE);
+}
+
+export function getTeamFountain(team: Team): Vec2 {
+  return team === 'blue' ? BLUE_FOUNTAIN : RED_FOUNTAIN;
 }

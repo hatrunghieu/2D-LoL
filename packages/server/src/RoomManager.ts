@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import {
-  oppositeTeam,
-  otherHero,
+  CHAMPION_BY_ROLE,
+  CHAMPION_SPECS,
+  ROLE_BY_CHAMPION,
   TICK_MS,
   type C2SMessage,
-  type HeroId,
+  type ChampionId,
+  type Role,
   type RoomSlotInfo,
   type RoomStateInfo,
   type S2CMessage,
@@ -18,10 +20,13 @@ import { MatchInstance } from './MatchInstance.js';
 interface RoomSlot {
   slot: SlotId;
   team: Team;
-  hero: HeroId;
+  role: Role;
+  champion: ChampionId;
   isBot: boolean;
   connected: boolean;
   playerName: string;
+  spellD: 'flash' | 'ignite' | 'smite';
+  spellF: 'flash' | 'ignite' | 'smite';
   reconnectToken: string;
   socket: WebSocket | null;
 }
@@ -30,7 +35,7 @@ export interface RoomRecord {
   roomCode: string;
   phase: 'lobby' | 'playing' | 'ended';
   seed: number;
-  slots: [RoomSlot, RoomSlot];
+  slots: RoomSlot[];
   match: MatchInstance | null;
 }
 
@@ -47,9 +52,33 @@ function makeToken(): string {
 }
 
 function send(ws: WebSocket | null, msg: S2CMessage): void {
-  if (ws && ws.readyState === 1) {
-    ws.send(JSON.stringify(msg));
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function createInitial10Slots(): RoomSlot[] {
+  const roles: Role[] = ['top', 'jungle', 'mid', 'adc', 'support'];
+  const slots: RoomSlot[] = [];
+  for (const team of ['blue', 'red'] as const) {
+    for (let i = 0; i < roles.length; i++) {
+      const role = roles[i]!;
+      const champion = CHAMPION_BY_ROLE[role];
+      const spec = CHAMPION_SPECS[champion];
+      slots.push({
+        slot: (team === 'blue' ? 0 : 5) + i,
+        team,
+        role,
+        champion,
+        isBot: true,
+        connected: false,
+        playerName: `${spec.name} Bot`,
+        spellD: spec.defaultD,
+        spellF: spec.defaultF,
+        reconnectToken: makeToken(),
+        socket: null
+      });
+    }
   }
+  return slots;
 }
 
 export class RoomManager {
@@ -62,26 +91,39 @@ export class RoomManager {
   }
 
   public toRoomState(room: RoomRecord): RoomStateInfo {
-    const mapSlot = (s: RoomSlot): RoomSlotInfo => ({
+    const slots: RoomSlotInfo[] = room.slots.map((s) => ({
       slot: s.slot,
       team: s.team,
-      hero: s.hero,
+      role: s.role,
+      champion: s.champion,
       isBot: s.isBot,
       connected: s.connected,
-      playerName: s.playerName
-    });
-    return {
-      roomCode: room.roomCode,
-      phase: room.phase,
-      seed: room.seed,
-      slots: [mapSlot(room.slots[0]), mapSlot(room.slots[1])]
-    };
+      playerName: s.playerName,
+      spellD: s.spellD,
+      spellF: s.spellF
+    }));
+    return { roomCode: room.roomCode, phase: room.phase, seed: room.seed, slots };
   }
 
-  private broadcastRoomState(room: RoomRecord): void {
+  private broadcastRoom(room: RoomRecord): void {
     const state = this.toRoomState(room);
-    send(room.slots[0].socket, { type: 'room_state', room: state });
-    send(room.slots[1].socket, { type: 'room_state', room: state });
+    for (const s of room.slots) send(s.socket, { type: 'room_state', room: state });
+  }
+
+  private claimSlot(room: RoomRecord, team: Team, champion: ChampionId, ws: WebSocket, name: string): RoomSlot | null {
+    const desiredRole = ROLE_BY_CHAMPION[champion];
+    let pick = room.slots.find((s) => s.team === team && s.role === desiredRole && s.isBot);
+    if (!pick) pick = room.slots.find((s) => s.team === team && s.isBot);
+    if (!pick) return null;
+    const spec = CHAMPION_SPECS[champion];
+    pick.champion = champion;
+    pick.isBot = false;
+    pick.connected = true;
+    pick.socket = ws;
+    pick.playerName = name.slice(0, 16);
+    pick.spellD = spec.defaultD;
+    pick.spellF = spec.defaultF;
+    return pick;
   }
 
   public handleMessage(ws: WebSocket, msg: C2SMessage): void {
@@ -89,48 +131,22 @@ export class RoomManager {
       case 'create_room': {
         let code = makeRoomCode();
         while (this.rooms.has(code)) code = makeRoomCode();
-
-        const p0Team: Team = msg.team;
-        const p1Team: Team = oppositeTeam(p0Team);
-        const p0Hero: HeroId = msg.hero;
-        const p1Hero: HeroId = otherHero(p0Hero);
-
         const room: RoomRecord = {
           roomCode: code,
           phase: 'lobby',
-          seed: typeof msg.seed === 'number' && Number.isFinite(msg.seed) ? msg.seed | 0 : 1042,
-          slots: [
-            {
-              slot: 0,
-              team: p0Team,
-              hero: p0Hero,
-              isBot: false,
-              connected: true,
-              playerName: (msg.playerName ?? 'Captain').slice(0, 16),
-              reconnectToken: makeToken(),
-              socket: ws
-            },
-            {
-              slot: 1,
-              team: p1Team,
-              hero: p1Hero,
-              isBot: Boolean(msg.vsBot),
-              connected: false,
-              playerName: msg.vsBot ? 'Bot' : 'Waiting...',
-              reconnectToken: makeToken(),
-              socket: null
-            }
-          ],
+          seed: typeof msg.seed === 'number' && Number.isFinite(msg.seed) ? msg.seed | 0 : 2026,
+          slots: createInitial10Slots(),
           match: null
         };
+        const slot = this.claimSlot(room, msg.team, msg.champion, ws, msg.playerName ?? 'Summoner')!;
         this.rooms.set(code, room);
-        this.socketMeta.set(ws, { roomCode: code, slot: 0 });
+        this.socketMeta.set(ws, { roomCode: code, slot: slot.slot });
         send(ws, {
           type: 'room_joined',
           roomCode: code,
-          slot: 0,
-          team: p0Team,
-          reconnectToken: room.slots[0].reconnectToken,
+          slot: slot.slot,
+          team: slot.team,
+          reconnectToken: slot.reconnectToken,
           room: this.toRoomState(room)
         });
         break;
@@ -146,25 +162,23 @@ export class RoomManager {
           send(ws, { type: 'error', message: 'Match already in progress — use reconnect token' });
           return;
         }
-        const s1 = room.slots[1];
-        if (s1.connected) {
-          send(ws, { type: 'error', message: 'Room is full' });
+        const team: Team = msg.team ?? 'red';
+        const champ: ChampionId = msg.champion ?? 'ahri';
+        const slot = this.claimSlot(room, team, champ, ws, msg.playerName ?? 'Challenger');
+        if (!slot) {
+          send(ws, { type: 'error', message: `${team.toUpperCase()} team is full` });
           return;
         }
-        s1.isBot = false;
-        s1.connected = true;
-        s1.socket = ws;
-        s1.playerName = (msg.playerName ?? 'Challenger').slice(0, 16);
-        this.socketMeta.set(ws, { roomCode: room.roomCode, slot: 1 });
+        this.socketMeta.set(ws, { roomCode: room.roomCode, slot: slot.slot });
         send(ws, {
           type: 'room_joined',
           roomCode: room.roomCode,
-          slot: 1,
-          team: s1.team,
-          reconnectToken: s1.reconnectToken,
+          slot: slot.slot,
+          team: slot.team,
+          reconnectToken: slot.reconnectToken,
           room: this.toRoomState(room)
         });
-        this.broadcastRoomState(room);
+        this.broadcastRoom(room);
         break;
       }
 
@@ -182,21 +196,14 @@ export class RoomManager {
         slotObj.socket = ws;
         slotObj.connected = true;
         this.socketMeta.set(ws, { roomCode: room.roomCode, slot: slotObj.slot });
-
         if (room.match && room.phase === 'playing') {
           const ok = room.match.handleReconnect(slotObj.slot, ws);
           if (!ok) {
-            send(ws, { type: 'error', message: 'Slot was taken over by a bot after timeout' });
+            send(ws, { type: 'error', message: 'Slot taken over by bot after timeout' });
             return;
           }
-          send(ws, {
-            type: 'match_started',
-            room: this.toRoomState(room),
-            slot: slotObj.slot,
-            team: slotObj.team
-          });
-          // Send fresh snapshot with resetInterpolation immediately after match_started
-          room.match.sendTeamSnapshot(slotObj.slot, true);
+          send(ws, { type: 'match_started', room: this.toRoomState(room), slot: slotObj.slot, team: slotObj.team });
+          room.match.sendToSlot(slotObj.slot, true);
         } else {
           send(ws, {
             type: 'room_joined',
@@ -210,32 +217,11 @@ export class RoomManager {
         break;
       }
 
-      case 'update_slot': {
-        const meta = this.socketMeta.get(ws);
-        if (!meta) return;
-        const room = this.rooms.get(meta.roomCode);
-        if (!room || room.phase !== 'lobby') return;
-        const s = room.slots[meta.slot];
-        if (msg.hero) s.hero = msg.hero;
-        if (msg.team) {
-          s.team = msg.team;
-          const other = room.slots[meta.slot === 0 ? 1 : 0];
-          other.team = oppositeTeam(msg.team);
-        }
-        this.broadcastRoomState(room);
-        break;
-      }
-
       case 'start_match': {
         const meta = this.socketMeta.get(ws);
         if (!meta) return;
         const room = this.rooms.get(meta.roomCode);
         if (!room || room.phase !== 'lobby') return;
-        // Fill empty second slot with bot if starting solo in MP lobby
-        if (!room.slots[1].connected) {
-          room.slots[1].isBot = true;
-          room.slots[1].playerName = 'Bot';
-        }
         this.startMatch(room);
         break;
       }
@@ -245,11 +231,6 @@ export class RoomManager {
         if (!meta) return;
         const room = this.rooms.get(meta.roomCode);
         if (!room || room.phase !== 'ended') return;
-        if (msg.swapHeroes) {
-          const h0 = room.slots[0].hero;
-          room.slots[0].hero = room.slots[1].hero;
-          room.slots[1].hero = h0;
-        }
         this.startMatch(room);
         break;
       }
@@ -268,7 +249,7 @@ export class RoomManager {
         if (!meta) return;
         const room = this.rooms.get(meta.roomCode);
         if (!room || !room.match) return;
-        room.match.sendTeamSnapshot(meta.slot, true);
+        room.match.sendToSlot(meta.slot, true);
         break;
       }
     }
@@ -278,10 +259,15 @@ export class RoomManager {
     room.match?.dispose();
     room.phase = 'playing';
 
-    const cfg: [SlotConfig, SlotConfig] = [
-      { team: room.slots[0].team, hero: room.slots[0].hero, isBot: room.slots[0].isBot },
-      { team: room.slots[1].team, hero: room.slots[1].hero, isBot: room.slots[1].isBot }
-    ];
+    const cfg: SlotConfig[] = room.slots.map((s) => ({
+      team: s.team,
+      role: s.role,
+      champion: s.champion,
+      isBot: s.isBot,
+      spellD: s.spellD,
+      spellF: s.spellF,
+      playerName: s.playerName
+    }));
 
     const state = this.toRoomState(room);
     for (const s of room.slots) {
@@ -291,8 +277,8 @@ export class RoomManager {
     room.match = new MatchInstance(
       room.seed,
       cfg,
-      [room.slots[0].reconnectToken, room.slots[1].reconnectToken],
-      [room.slots[0].socket, room.slots[1].socket],
+      room.slots.map((s) => s.reconnectToken),
+      room.slots.map((s) => s.socket),
       () => {
         room.phase = 'ended';
       },
@@ -307,20 +293,20 @@ export class RoomManager {
     const room = this.rooms.get(meta.roomCode);
     if (!room) return;
     const s = room.slots[meta.slot];
-    if (s.socket !== ws) return; // stale socket closed after reconnect
+    if (!s || s.socket !== ws) return;
     s.socket = null;
     s.connected = false;
     if (room.match && room.phase === 'playing') {
       room.match.handleDisconnect(meta.slot);
     } else if (room.phase === 'lobby') {
-      this.broadcastRoomState(room);
+      s.isBot = true;
+      s.playerName = `${CHAMPION_SPECS[s.champion].name} Bot`;
+      this.broadcastRoom(room);
     }
   }
 
   public disposeAll(): void {
-    for (const r of this.rooms.values()) {
-      r.match?.dispose();
-    }
+    for (const r of this.rooms.values()) r.match?.dispose();
     this.rooms.clear();
   }
 }
