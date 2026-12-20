@@ -24,6 +24,7 @@ import { WebSocketRiftTransport } from './wsTransport.js';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('arena-canvas');
+const reconnectDialog = $<HTMLDialogElement>('reconnect-dialog');
 const ctx = canvas.getContext('2d')!;
 
 const camera = new Camera();
@@ -172,6 +173,19 @@ function wireTransport(t: IGameTransport): void {
   transport = t;
   latestSnap = null;
   resultShown = false;
+  $('menu-error').classList.add('hidden');
+  $('lobby-error').classList.add('hidden');
+  if (t instanceof WebSocketRiftTransport) {
+    t.onReconnecting = (active) => {
+      if (active) {
+        input.setActive(false);
+        reconnectDialog.showModal();
+      } else {
+        reconnectDialog.close();
+        input.setActive(inGame);
+      }
+    };
+  }
 
   t.onMatchStarted = (meta) => {
     inGame = true;
@@ -185,7 +199,8 @@ function wireTransport(t: IGameTransport): void {
     renderer.clearVfx();
     hudChampLoaded = null;
     hudSpellsLoaded = '';
-    input.setActive(true);
+    $('status-banner').classList.add('hidden');
+    input.setActive(!reconnectDialog.open);
     const f = getTeamFountain(meta.team);
     camera.centerOn(f.x + (meta.team === 'blue' ? 400 : -400), f.y + (meta.team === 'blue' ? -400 : 400));
   };
@@ -260,6 +275,7 @@ function wireTransport(t: IGameTransport): void {
     }
   };
   t.onError = (msg) => {
+    if (reconnectDialog.open) returnToMenu();
     const el = $('lobby-panel').classList.contains('hidden') ? $('menu-error') : $('lobby-error');
     el.textContent = msg;
     el.classList.remove('hidden');
@@ -409,7 +425,8 @@ function renderLobby(room: RoomStateInfo): void {
   for (const s of room.slots) {
     const row = document.createElement('div');
     row.className = 'lobby-slot';
-    row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(s.champion)}" alt="" /><span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span></span><span style="color:#93a7b8;">${s.isBot ? 'Bot' : s.playerName}</span>`;
+    row.innerHTML = `<span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(s.champion)}" alt="" /><span><b>${CHAMPION_SPECS[s.champion].name}</b> (${s.role.toUpperCase()})</span></span><span style="color:#93a7b8;"></span>`;
+    row.lastElementChild!.textContent = s.isBot ? 'Bot' : s.playerName;
     (s.team === 'blue' ? blueEl : redEl).appendChild(row);
   }
 }
@@ -488,11 +505,17 @@ $('copy-code-btn').addEventListener('click', () => { void navigator.clipboard?.w
 $('start-mp-btn').addEventListener('click', () => { if (transport instanceof WebSocketRiftTransport) transport.startMatch(); });
 $('leave-room-btn').addEventListener('click', () => { transport?.dispose(); transport = null; $('lobby-panel').classList.add('hidden'); $('setup-panel').classList.remove('hidden'); });
 $('rematch-btn').addEventListener('click', () => transport?.rematch());
-$('back-menu-btn').addEventListener('click', () => {
+function returnToMenu(): void {
   transport?.dispose(); transport = null; latestSnap = null; inGame = false; input.setActive(false);
+  reconnectDialog.close();
+  toggleShop(false);
+  $('scoreboard-modal').classList.add('hidden');
   $('result-overlay').classList.add('hidden'); $('hud').classList.add('hidden');
   $('lobby-panel').classList.add('hidden'); $('setup-panel').classList.remove('hidden'); $('menu-overlay').classList.remove('hidden');
-});
+}
+$('back-menu-btn').addEventListener('click', returnToMenu);
+$('cancel-reconnect').addEventListener('click', returnToMenu);
+reconnectDialog.addEventListener('cancel', returnToMenu);
 
 window.addEventListener('resize', () => camera.resize(canvas));
 camera.resize(canvas);

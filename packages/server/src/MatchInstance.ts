@@ -29,7 +29,6 @@ export class MatchInstance {
   private onMatchEnd: () => void;
   private tickMs: number;
   private ended = false;
-  private seqPad = 0;
 
   constructor(
     seed: number,
@@ -62,6 +61,8 @@ export class MatchInstance {
   }
 
   public stepOnce(): void {
+    this.sim.step();
+
     for (const b of this.bindings) {
       if (!b.connected && !b.botTakeover && b.disconnectedAtTick !== null) {
         const elapsed = this.sim.tick - b.disconnectedAtTick;
@@ -77,8 +78,6 @@ export class MatchInstance {
       }
     }
 
-    this.sim.step();
-
     if (this.sim.tick % 2 === 0 || this.sim.matchResult !== 'ongoing') {
       this.broadcastAll(false);
     }
@@ -93,7 +92,7 @@ export class MatchInstance {
   public handleCommand(slot: SlotId, cmd: Omit<PlayerCommand, 'slot'>): void {
     const b = this.bindings[slot];
     if (!b || !b.connected || b.botTakeover) return;
-    if (typeof cmd.seq !== 'number' || !Number.isFinite(cmd.seq)) return;
+    if (!Number.isSafeInteger(cmd?.seq) || cmd.seq < 0 || cmd.seq > 0xffffffff) return;
     this.sim.queueCommand({ ...cmd, slot }, this.sim.tick);
   }
 
@@ -103,22 +102,21 @@ export class MatchInstance {
     b.socket = null;
     if (!b.connected) return;
     b.connected = false;
+    if (this.ended) return;
     b.disconnectedAtTick = this.sim.tick;
     b.lastGraceSec = Math.ceil(RECONNECT_GRACE_TICKS / TICK_RATE);
-    const stopSeq = Math.max((this.sim.lastSeq[slot] ?? 0) + 1, ++this.seqPad + 1_000_000);
-    this.sim.queueCommand({ slot, seq: stopSeq, intent: 'stop' }, this.sim.tick);
+    this.sim.cancelSlotInput(slot);
     this.broadcastStatus(b, false, b.lastGraceSec);
   }
 
   public handleReconnect(slot: SlotId, socket: WebSocket): boolean {
     const b = this.bindings[slot];
-    if (!b || b.botTakeover) return false;
+    if (!b || b.connected || b.botTakeover) return false;
     b.socket = socket;
     b.connected = true;
     b.disconnectedAtTick = null;
     b.lastGraceSec = -1;
     this.broadcastStatus(b, false, 0);
-    this.sendToSlot(slot, true);
     return true;
   }
 

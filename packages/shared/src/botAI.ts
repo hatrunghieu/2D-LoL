@@ -47,6 +47,8 @@ export class RiftBotAI {
     const out: PlayerCommand[] = [];
     const me = obs.champions.find((c) => c.slot === this.slot);
     if (!me) return out;
+    // A replacement bot continues the slot's existing command stream.
+    this.seq = Math.max(this.seq, obs.lastSeq[this.slot] ?? 0);
 
     // 1. Auto-level abilities (R > Q > E > W)
     if (me.skillPoints > 0) {

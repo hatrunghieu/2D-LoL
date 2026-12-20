@@ -416,6 +416,20 @@ export class RiftSimulation {
     this.pendingCommands.push({ ...cmd, tick: Math.max(this.tick, assignedTick) });
   }
 
+  // A disconnect is a host action. It must not acknowledge or consume player input.
+  public cancelSlotInput(slot: SlotId): void {
+    this.pendingCommands = this.pendingCommands.filter((cmd) => cmd.slot !== slot);
+    this.stopOrders(this.getChampionBySlot(slot));
+  }
+
+  private stopOrders(ch: ChampionEntity): void {
+    ch.recallEndTick = null;
+    ch.order = 'idle';
+    ch.waypoints = [];
+    ch.targetId = null;
+    ch.pendingAttack = null;
+  }
+
   private findUnit(id: number): AnyUnit | undefined {
     for (const c of this.champions) if (c.id === id) return c;
     for (const m of this.minions) if (m.id === id) return m;
@@ -1044,11 +1058,7 @@ export class RiftSimulation {
     }
 
     if (cmd.intent === 'stop') {
-      ch.recallEndTick = null;
-      ch.order = 'idle';
-      ch.waypoints = [];
-      ch.targetId = null;
-      ch.pendingAttack = null;
+      this.stopOrders(ch);
       return;
     }
 

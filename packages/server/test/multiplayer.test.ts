@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { RIFT_BUSHES, type S2CMessage } from '@glasswake/shared';
+import { RECONNECT_GRACE_TICKS, RIFT_BUSHES, type S2CMessage } from '@glasswake/shared';
 import { createServer, type GlasswakeServer } from '../src/index.js';
 
 class TestWS {
@@ -28,6 +28,13 @@ class TestWS {
 
   public send(obj: unknown): void {
     this.ws.send(JSON.stringify(obj));
+  }
+
+  // A round trip on this socket ensures all preceding commands reached the server.
+  public async sync(): Promise<void> {
+    const reply = this.waitNext((m) => m.type === 'snapshot' && !!m.snapshot.resetInterpolation);
+    this.send({ type: 'request_snapshot' });
+    await reply;
   }
 
   public waitNext(pred: (m: S2CMessage) => boolean, ms = 5000): Promise<{ msg: S2CMessage; raw: string }> {
@@ -58,6 +65,7 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
 
   afterEach(async () => {
     if (server) {
+      for (const ws of server.wss.clients) ws.terminate();
       await server.close();
       server = null;
     }
@@ -107,11 +115,23 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
     const bSnap = await bSnapP;
     expect(bSnap.raw).not.toContain(`"id":${redGaren.id}`);
 
-    // Disconnect Blue & reconnect with token
+    const blue = match.sim.getChampionBySlot(blueJoin.msg.slot);
+    cBlue.send({ type: 'command', cmd: { seq: 41, intent: 'move', x: 2500, y: 5500 } });
+    await cBlue.sync();
+    match.stepOnce();
+    expect(blue.order).toBe('move');
+
+    // A queued order must not survive the disconnect or advance the input counter.
+    cBlue.send({ type: 'command', cmd: { seq: 42, intent: 'recall' } });
+    await cBlue.sync();
     const statusP = cRed.waitNext((m) => m.type === 'player_status');
     await cBlue.close();
     const st = await statusP;
     expect(st.msg.type === 'player_status' && !st.msg.connected).toBe(true);
+    match.stepOnce();
+    expect(blue.order).toBe('idle');
+    expect(blue.recallEndTick).toBeNull();
+    expect(match.sim.lastSeq[blue.slot]).toBe(41);
 
     const cBlue2 = new TestWS(url);
     await cBlue2.waitOpen();
@@ -119,6 +139,12 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
     cBlue2.send({ type: 'reconnect', roomCode, reconnectToken: blueToken });
     const recon = await reconP;
     expect(recon.msg.type === 'snapshot' && recon.msg.snapshot.resetInterpolation).toBe(true);
+    expect(cBlue2.messages.map((m) => m.type)).toEqual(['match_started', 'snapshot']);
+    cBlue2.send({ type: 'command', cmd: { seq: 43, intent: 'move', x: 2500, y: 5500 } });
+    await cBlue2.sync();
+    match.stepOnce();
+    expect(blue.order).toBe('move');
+    expect(match.sim.lastSeq[blue.slot]).toBe(43);
 
     // Destroy Red Nexus -> both agree on blue_win
     const redNexus = match.sim.structures.find((s) => s.team === 'red' && s.structureKind === 'nexus')!;
@@ -134,5 +160,83 @@ describe("5v5 Summoner's Rift multiplayer with bot backfill", () => {
     expect(endR.msg.type === 'snapshot' && endR.msg.snapshot.matchResult).toBe('blue_win');
 
     await Promise.all([cBlue2.close(), cRed.close()]);
+  });
+
+  it('hands control to a working bot at the grace deadline and rejects late reconnects', async () => {
+    server = createServer({ tickMs: 0 });
+    const url = `ws://127.0.0.1:${await server.listen(0)}/ws`;
+    const player = new TestWS(url);
+    await player.waitOpen();
+    const joining = player.waitNext((m) => m.type === 'room_joined');
+    player.send({ type: 'create_room', team: 'blue', champion: 'ahri' });
+    const { msg } = await joining;
+    if (msg.type !== 'room_joined') throw new Error('expected room_joined');
+    const { roomCode, reconnectToken, slot } = msg;
+    const start = player.waitNext((m) => m.type === 'snapshot');
+    player.send({ type: 'start_match' });
+    await start;
+    const room = server.roomManager.rooms.get(roomCode)!;
+    const match = room.match!;
+    const hero = match.sim.getChampionBySlot(slot);
+    player.send({ type: 'command', cmd: { seq: 500, intent: 'stop' } });
+    await player.sync();
+    match.stepOnce();
+    const closed = new Promise<void>((resolve) => room.slots[slot]!.socket!.once('close', () => resolve()));
+    await player.close();
+    await closed;
+    for (let i = 1; i < RECONNECT_GRACE_TICKS; i++) match.stepOnce();
+    expect(hero.isBot).toBe(false);
+    match.stepOnce();
+    expect(hero.isBot).toBe(true);
+    const startPos = [hero.x, hero.y];
+    for (let i = 0; i < 12; i++) match.stepOnce();
+    expect([hero.x, hero.y]).not.toEqual(startPos);
+
+    const late = new TestWS(url);
+    await late.waitOpen();
+    const rejected = late.waitNext(() => true);
+    late.send({ type: 'reconnect', roomCode, reconnectToken });
+    expect((await rejected).msg.type).toBe('error');
+    expect(room.slots[slot]).toMatchObject({ connected: false, socket: null });
+    await late.close();
+  });
+
+  it('restores a lobby seat until a new player claims it, then retires the old token', async () => {
+    server = createServer({ tickMs: 0 });
+    const url = `ws://127.0.0.1:${await server.listen(0)}/ws`;
+    async function join(request: unknown) {
+      const client = new TestWS(url);
+      await client.waitOpen();
+      const reply = client.waitNext(() => true);
+      client.send(request);
+      const { msg } = await reply;
+      if (msg.type !== 'room_joined') throw new Error('expected room_joined');
+      return { client, msg };
+    }
+    const seat = { team: 'blue', champion: 'ahri' };
+    const first = await join({ type: 'create_room', ...seat, playerName: 'First' });
+    const { roomCode, slot, reconnectToken } = first.msg;
+    const room = server.roomManager.rooms.get(roomCode)!;
+    const reconnect = { type: 'reconnect', roomCode, reconnectToken };
+    async function leave(client: TestWS) {
+      const closed = new Promise<void>((resolve) => room.slots[slot]!.socket!.once('close', () => resolve()));
+      await client.close();
+      await closed;
+    }
+    await leave(first.client);
+    const resumed = await join(reconnect);
+    expect(resumed.msg.room.slots[slot]).toMatchObject({ playerName: 'First', isBot: false, connected: true });
+    await leave(resumed.client);
+    const next = await join({ type: 'join_room', roomCode, ...seat, playerName: 'Second' });
+    expect(next.msg.slot).toBe(slot);
+    expect(next.msg.reconnectToken).not.toBe(reconnectToken);
+    await leave(next.client);
+    const stale = new TestWS(url);
+    await stale.waitOpen();
+    const reply = stale.waitNext(() => true);
+    stale.send(reconnect);
+    expect((await reply).msg.type).toBe('error');
+    expect(room.slots[slot]!.connected).toBe(false);
+    await stale.close();
   });
 });

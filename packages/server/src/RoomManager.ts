@@ -96,9 +96,9 @@ export class RoomManager {
       team: s.team,
       role: s.role,
       champion: s.champion,
-      isBot: s.isBot,
+      isBot: room.match?.bindings[s.slot]?.botTakeover ?? s.isBot,
       connected: s.connected,
-      playerName: s.playerName,
+      playerName: s.isBot ? `${CHAMPION_SPECS[s.champion].name} Bot` : s.playerName,
       spellD: s.spellD,
       spellF: s.spellF
     }));
@@ -120,6 +120,8 @@ export class RoomManager {
     pick.isBot = false;
     pick.connected = true;
     pick.socket = ws;
+    // A seat can be reclaimed in the lobby. Never reuse its previous owner's token.
+    pick.reconnectToken = makeToken();
     pick.playerName = name.slice(0, 16);
     pick.spellD = spec.defaultD;
     pick.spellF = spec.defaultF;
@@ -127,6 +129,10 @@ export class RoomManager {
   }
 
   public handleMessage(ws: WebSocket, msg: C2SMessage): void {
+    if (this.socketMeta.has(ws) && (msg.type === 'create_room' || msg.type === 'join_room' || msg.type === 'reconnect')) {
+      send(ws, { type: 'error', message: 'Already in a room' });
+      return;
+    }
     switch (msg.type) {
       case 'create_room': {
         let code = makeRoomCode();
@@ -193,15 +199,19 @@ export class RoomManager {
           send(ws, { type: 'error', message: 'Invalid reconnect token' });
           return;
         }
+        if (slotObj.connected) {
+          send(ws, { type: 'error', message: 'Player already connected' });
+          return;
+        }
+        if (room.match && !room.match.handleReconnect(slotObj.slot, ws)) {
+          send(ws, { type: 'error', message: 'Slot taken over by bot after timeout' });
+          return;
+        }
         slotObj.socket = ws;
         slotObj.connected = true;
+        slotObj.isBot = false;
         this.socketMeta.set(ws, { roomCode: room.roomCode, slot: slotObj.slot });
-        if (room.match && room.phase === 'playing') {
-          const ok = room.match.handleReconnect(slotObj.slot, ws);
-          if (!ok) {
-            send(ws, { type: 'error', message: 'Slot taken over by bot after timeout' });
-            return;
-          }
+        if (room.match) {
           send(ws, { type: 'match_started', room: this.toRoomState(room), slot: slotObj.slot, team: slotObj.team });
           room.match.sendToSlot(slotObj.slot, true);
         } else {
@@ -213,6 +223,7 @@ export class RoomManager {
             reconnectToken: slotObj.reconnectToken,
             room: this.toRoomState(room)
           });
+          this.broadcastRoom(room);
         }
         break;
       }
@@ -257,7 +268,14 @@ export class RoomManager {
 
   private startMatch(room: RoomRecord): void {
     room.match?.dispose();
+    room.match = null;
     room.phase = 'playing';
+    for (const s of room.slots) {
+      if (!s.connected) {
+        s.isBot = true;
+        s.playerName = `${CHAMPION_SPECS[s.champion].name} Bot`;
+      }
+    }
 
     const cfg: SlotConfig[] = room.slots.map((s) => ({
       team: s.team,
@@ -290,17 +308,17 @@ export class RoomManager {
   public handleClose(ws: WebSocket): void {
     const meta = this.socketMeta.get(ws);
     if (!meta) return;
+    this.socketMeta.delete(ws);
     const room = this.rooms.get(meta.roomCode);
     if (!room) return;
     const s = room.slots[meta.slot];
     if (!s || s.socket !== ws) return;
     s.socket = null;
     s.connected = false;
-    if (room.match && room.phase === 'playing') {
+    if (room.match) {
       room.match.handleDisconnect(meta.slot);
     } else if (room.phase === 'lobby') {
       s.isBot = true;
-      s.playerName = `${CHAMPION_SPECS[s.champion].name} Bot`;
       this.broadcastRoom(room);
     }
   }

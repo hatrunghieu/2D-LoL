@@ -23,6 +23,7 @@ export class WebSocketRiftTransport implements IGameTransport {
   public onMatchStarted: ((meta: TransportMeta) => void) | null = null;
   public onPlayerStatus: ((st: PlayerStatusMsg) => void) | null = null;
   public onError: ((msg: string) => void) | null = null;
+  public onReconnecting: ((active: boolean) => void) | null = null;
 
   private ws: WebSocket | null = null;
   private disposed = false;
@@ -32,6 +33,7 @@ export class WebSocketRiftTransport implements IGameTransport {
   private team: Team = 'blue';
   private champion: ChampionId = 'ahri';
   private reconnectTimer: number | null = null;
+  private reconnecting = false;
   private lastSnapAt = 0;
   private champPos = new Map<number, Interp>();
   private minionPos = new Map<number, Interp>();
@@ -55,28 +57,42 @@ export class WebSocketRiftTransport implements IGameTransport {
       onOpen();
     };
     ws.onmessage = (ev) => {
+      if (this.disposed) return;
+      let msg: S2CMessage;
       try {
-        this.handle(JSON.parse(String(ev.data)) as S2CMessage);
+        msg = JSON.parse(String(ev.data)) as S2CMessage;
       } catch {
-        // ignore bad JSON
+        return;
       }
+      this.handle(msg);
     };
     ws.onclose = () => {
       if (this.disposed || !this.roomCode || !this.token) return;
+      if (!this.reconnecting) {
+        this.reconnecting = true;
+        this.onReconnecting?.(true);
+      }
       this.reconnectTimer = window.setTimeout(() => {
+        this.reconnectTimer = null;
         this.connect(() => this.sendRaw({ type: 'reconnect', roomCode: this.roomCode, reconnectToken: this.token }));
       }, 1200);
     };
     ws.onerror = () => {
-      if (!this.disposed) this.onError?.('WebSocket error — make sure the server is running.');
+      if (!this.disposed && !this.roomCode) this.onError?.('WebSocket error — make sure the server is running.');
     };
   }
 
   private sendRaw(msg: C2SMessage): void {
+    if (this.reconnecting && msg.type !== 'reconnect') return;
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }
 
   private handle(msg: S2CMessage): void {
+    // The socket can open well before the restored room or match is ready.
+    if (this.reconnecting && (msg.type === 'room_joined' || msg.type === 'snapshot')) {
+      this.reconnecting = false;
+      this.onReconnecting?.(false);
+    }
     if (msg.type === 'room_joined') {
       this.roomCode = msg.roomCode;
       this.slot = msg.slot;
