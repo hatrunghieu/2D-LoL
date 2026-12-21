@@ -20,7 +20,10 @@ import {
   computeStatAtLevel,
   DRAGON_FIRST_TICK,
   DRAGON_RESPAWN_TICKS,
+  DARIUS_E_COS_CUTOFF,
+  DARIUS_Q_OUTER_RATIO,
   ELDER_BUFF_TICKS,
+  EMPOWERED_MELEE_RANGE_BONUS,
   FOUNTAIN_HEAL_PCT_PER_SEC,
   FOUNTAIN_RADIUS,
   FOUNTAIN_SHOP_RADIUS,
@@ -31,6 +34,7 @@ import {
   HOMEGUARD_TICKS,
   INHIB_RADIUS,
   INHIB_RESPAWN_TICKS,
+  JINX_FISHBONES_RANGE_BONUS,
   LEVEL_XP,
   MOVE_SPEED_WORLD_SCALE,
   NEXUS_RADIUS,
@@ -40,11 +44,17 @@ import {
   RECALL_TICKS,
   RED_FOUNTAIN,
   respawnTicksForLevel,
+  RFC_RANGE_BONUS,
   ROLE_BY_CHAMPION,
   SCUTTLER_SHRINE_TICKS,
   STARTING_GOLD,
   STRUCTURE_HP,
   SUMMONER_SPELLS,
+  THRESH_BOX_RADIUS,
+  THRESH_BOX_WALL_DIST,
+  THRESH_E_BACK_REACH,
+  THRESH_E_HALF_WIDTH,
+  THRESH_E_LENGTH,
   TICK_RATE,
   TURRET_AGGRO_TICKS,
   TURRET_BASE_DAMAGE,
@@ -63,6 +73,9 @@ import {
   WAVE_INTERVAL_TICKS,
   WORLD_SIZE,
   XP_RANGE,
+  YASUO_Q3_RADIUS,
+  YASUO_Q3_RANGE,
+  YASUO_W_DIST,
   XP_REWARDS,
   type BotDifficulty,
   type ChampionId,
@@ -2140,7 +2153,7 @@ export class RiftSimulation {
         } else if (key === 'w') {
           ch.ahriWMsTicks = 60;
           events.push({ type: 'vfx', tick: this.tick, kind: 'ahri_w_cast', x: ch.x, y: ch.y, team: ch.team });
-          const targets = this.findFoxFireTargets(ch, 560, 3);
+          const targets = this.findFoxFireTargets(ch, spec.abilities.w.range, 3);
           const boltDmg = 30 + rank * 22 + ch.stats.ap * 0.3;
           for (const t of targets) {
             this.spawnHoming(ch.id, ch.team, ch.x, ch.y, t.id, 1300 / TICK_RATE, 12, boltDmg, 'magic', true);
@@ -2399,8 +2412,8 @@ export class RiftSimulation {
             const vx = u.x - ch.x;
             const vy = u.y - ch.y;
             const d = Math.hypot(vx, vy);
-            if (d > 380 + u.radius || d < 1) return;
-            if ((vx * dx + vy * dy) / d >= 0.62) {
+            if (d > spec.abilities.e.range + u.radius || d < 1) return;
+            if ((vx * dx + vy * dy) / d >= DARIUS_E_COS_CUTOFF) {
               if (!canBeHit(u)) return;
               this.displace(u, ch.x + dx * 85, ch.y + dy * 85);
               if (u.kind === 'champion') u.cc.airborneTicks = Math.max(u.cc.airborneTicks, 14);
@@ -2511,12 +2524,12 @@ export class RiftSimulation {
                 dirX: dx,
                 dirY: dy,
                 speedPerTick: 1320 / TICK_RATE,
-                radius: 48,
+                radius: YASUO_Q3_RADIUS,
                 damage: qDmg,
                 damageType: 'physical',
                 targetId: null,
                 distanceTraveled: 0,
-                maxRange: 880,
+                maxRange: YASUO_Q3_RANGE,
                 returning: false,
                 hitIds: [],
                 isAbility: true,
@@ -2562,8 +2575,8 @@ export class RiftSimulation {
             kind: 'yasuo_windwall',
             team: ch.team,
             ownerId: ch.id,
-            x: ch.x + dx * 150,
-            y: ch.y + dy * 150,
+            x: ch.x + dx * YASUO_W_DIST,
+            y: ch.y + dy * YASUO_W_DIST,
             dirX: -dy, // tangent axis of wall
             dirY: dx,
             radius: 170 + rank * 25,
@@ -2734,7 +2747,7 @@ export class RiftSimulation {
           const dmg = 70 + rank * 35 + ch.stats.ap * 0.6;
           const hit = (u: AnyUnit) => {
             if (!u.alive || u.kind === 'structure' || (u.kind !== 'monster' && u.team === ch.team)) return;
-            if (circleVsObb(u.x, u.y, u.radius, ch.x - dx * 120, ch.y - dy * 120, dx, dy, 380, 90)) {
+            if (circleVsObb(u.x, u.y, u.radius, ch.x - dx * THRESH_E_BACK_REACH, ch.y - dy * THRESH_E_BACK_REACH, dx, dy, THRESH_E_LENGTH, THRESH_E_HALF_WIDTH)) {
               this.applyDamage(ch.id, ch.team, u, dmg, 'magic', true, false, events);
               if (!canBeHit(u)) return;
               this.displace(u, u.x + dx * 130, u.y + dy * 130);
@@ -2744,7 +2757,7 @@ export class RiftSimulation {
           for (const e of this.champions) hit(e);
           for (const m of this.minions) hit(m);
         } else if (key === 'r') {
-          events.push({ type: 'vfx', tick: this.tick, kind: 'thresh_r_box', x: ch.x, y: ch.y, radius: 240, team: ch.team });
+          events.push({ type: 'vfx', tick: this.tick, kind: 'thresh_r_box', x: ch.x, y: ch.y, radius: THRESH_BOX_RADIUS, team: ch.team });
           const dmg = 200 + rank * 125 + ch.stats.ap * 0.9;
           for (let i = 0; i < 5; i++) {
             const a = (i * Math.PI * 2) / 5;
@@ -2753,8 +2766,8 @@ export class RiftSimulation {
               kind: 'thresh_wall',
               team: ch.team,
               ownerId: ch.id,
-              x: ch.x + Math.cos(a) * 210,
-              y: ch.y + Math.sin(a) * 210,
+              x: ch.x + Math.cos(a) * THRESH_BOX_WALL_DIST,
+              y: ch.y + Math.sin(a) * THRESH_BOX_WALL_DIST,
               dirX: -Math.sin(a),
               dirY: Math.cos(a),
               radius: 120,
@@ -2802,7 +2815,7 @@ export class RiftSimulation {
       if (!u.alive || u.kind === 'structure' || (u.kind !== 'monster' && u.team === owner.team)) return;
       const d = dist(owner.x, owner.y, u.x, u.y);
       if (d <= z.radius + u.radius) {
-        const isOuter = d >= z.radius * 0.48;
+        const isOuter = d >= z.radius * DARIUS_Q_OUTER_RATIO;
         this.applyDamage(owner.id, owner.team, u, isOuter ? raw : raw * 0.4, 'physical', true, false, events);
         if (isOuter && u.kind === 'champion') {
           this.applyDariusBleed(owner, u, owner.dariusNoxianMightTicks > 0 ? 5 : 1);
@@ -3108,13 +3121,13 @@ export class RiftSimulation {
         }
       }
 
-      const rfcBonus = ch.items.includes('rapid_firecannon') && ch.rfcCharge >= 100 ? 135 : 0;
+      const rfcBonus = ch.items.includes('rapid_firecannon') && ch.rfcCharge >= 100 ? RFC_RANGE_BONUS : 0;
       const empoweredMeleeBonus =
         (ch.champion === 'garen' && ch.garenQBuffTicks > 0) || (ch.champion === 'darius' && ch.dariusWBuffTicks > 0)
-          ? 45
+          ? EMPOWERED_MELEE_RANGE_BONUS
           : 0;
       const effectiveAttackRange =
-        spec.attackRange + (ch.champion === 'jinx' && ch.jinxFishbones ? 130 : 0) + rfcBonus + empoweredMeleeBonus;
+        spec.attackRange + (ch.champion === 'jinx' && ch.jinxFishbones ? JINX_FISHBONES_RANGE_BONUS : 0) + rfcBonus + empoweredMeleeBonus;
 
       // Pending basic attack (live facing + generous melee windup grace so moving enemies don't cause unfair whiffs)
       if (ch.pendingAttack) {

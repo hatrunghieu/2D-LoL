@@ -2,9 +2,13 @@ import { CHAMPION_SPECS } from './champions.js';
 import {
   FOUNTAIN_SHOP_RADIUS,
   getTeamFountain,
+  JINX_FISHBONES_RANGE_BONUS,
   oppositeTeam,
+  RFC_RANGE_BONUS,
+  THRESH_BOX_RADIUS,
   TICK_RATE,
   TURRET_RANGE,
+  YASUO_Q3_RANGE,
   type BotDifficulty,
   type ChampionId,
   type Lane,
@@ -321,26 +325,26 @@ export class RiftBotAI {
         if (me.ranks.w > 0 && me.cd.w === 0 && d <= 320 && hpRatio < 0.8) out.push(this.emit('cast_w'));
         if (me.ranks.e > 0 && me.cd.e === 0 && d <= 210) out.push(this.emit('cast_e'));
       } else if (this.champion === 'darius') {
-        if (me.ranks.r > 0 && me.cd.r === 0 && d <= 420 && (enemyHpRatio < 0.32 || ((nearEnemy.dariusBleed ?? 0) >= 4 && enemyHpRatio < 0.48))) {
+        if (me.ranks.r > 0 && me.cd.r === 0 && d <= spec.abilities.r.range + 25 && (enemyHpRatio < 0.32 || ((nearEnemy.dariusBleed ?? 0) >= 4 && enemyHpRatio < 0.48))) {
           out.push(this.emit('cast_r', { targetId: nearEnemy.id }));
           return out;
         }
-        if (me.ranks.e > 0 && me.cd.e === 0 && d <= 440 && d > 170) out.push(this.emit('cast_e', { x: nearEnemy.x, y: nearEnemy.y }));
-        if (me.ranks.w > 0 && me.cd.w === 0 && d <= 240) out.push(this.emit('cast_w'));
-        if (me.ranks.q > 0 && me.cd.q === 0 && d <= 360) out.push(this.emit('cast_q'));
+        if (me.ranks.e > 0 && me.cd.e === 0 && d <= spec.abilities.e.range + 15 && d > 170) out.push(this.emit('cast_e', { x: nearEnemy.x, y: nearEnemy.y }));
+        if (me.ranks.w > 0 && me.cd.w === 0 && d <= spec.abilities.w.range + 20) out.push(this.emit('cast_w'));
+        if (me.ranks.q > 0 && me.cd.q === 0 && d <= spec.abilities.q.range + 25) out.push(this.emit('cast_q'));
       } else if (this.champion === 'ahri') {
         if (me.ranks.e > 0 && me.cd.e === 0 && d <= 750) out.push(this.emit('cast_e', { x: aim.x, y: aim.y }));
         if (me.ranks.q > 0 && me.cd.q === 0 && d <= 720) out.push(this.emit('cast_q', { x: aim.x, y: aim.y }));
-        if (me.ranks.w > 0 && me.cd.w === 0 && d <= 520) out.push(this.emit('cast_w'));
+        if (me.ranks.w > 0 && me.cd.w === 0 && d <= spec.abilities.w.range) out.push(this.emit('cast_w'));
       } else if (this.champion === 'yasuo') {
-        if (me.ranks.r > 0 && me.cd.r === 0 && nearEnemy.airborne && d <= 1050) {
+        if (me.ranks.r > 0 && me.cd.r === 0 && nearEnemy.airborne && d <= spec.abilities.r.range) {
           out.push(this.emit('cast_r', { targetId: nearEnemy.id }));
           return out;
         }
-        if (me.ranks.q > 0 && me.cd.q === 0 && d <= (me.yasuoQ3Ready ? 780 : 380)) {
+        if (me.ranks.q > 0 && me.cd.q === 0 && d <= (me.yasuoQ3Ready ? YASUO_Q3_RANGE - 60 : spec.abilities.q.range + 10)) {
           out.push(this.emit('cast_q', { x: aim.x, y: aim.y }));
         }
-        if (me.ranks.e > 0 && me.cd.e === 0 && d <= 390 && d > 140 && hpRatio > 0.45) {
+        if (me.ranks.e > 0 && me.cd.e === 0 && d <= spec.abilities.e.range + 10 && d > 140 && hpRatio > 0.45) {
           out.push(this.emit('cast_e', { targetId: nearEnemy.id }));
         }
       } else if (this.champion === 'ezreal') {
@@ -351,11 +355,11 @@ export class RiftBotAI {
         }
       } else if (this.champion === 'jinx') {
         if (me.ranks.q > 0 && me.cd.q === 0) {
-          const wantFishbones = d > 540 && me.resource > 80;
+          const wantFishbones = d > spec.attackRange && me.resource > 80;
           if (wantFishbones !== Boolean(me.jinxFishbones)) out.push(this.emit('cast_q'));
         }
         if (me.ranks.w > 0 && me.cd.w === 0 && d <= 900) out.push(this.emit('cast_w', { x: aim.x, y: aim.y }));
-        if (me.ranks.e > 0 && me.cd.e === 0 && d <= 680) out.push(this.emit('cast_e', { x: nearEnemy.x, y: nearEnemy.y }));
+        if (me.ranks.e > 0 && me.cd.e === 0 && d <= spec.abilities.e.range) out.push(this.emit('cast_e', { x: nearEnemy.x, y: nearEnemy.y }));
         if (me.ranks.r > 0 && me.cd.r === 0 && enemyHpRatio < 0.3 && d > 360) {
           out.push(this.emit('cast_r', { x: aim.x, y: aim.y }));
         }
@@ -372,24 +376,27 @@ export class RiftBotAI {
         } else if (me.ranks.q > 0 && me.cd.q === 0 && d <= 780) {
           out.push(this.emit('cast_q', { x: aim.x, y: aim.y }));
         }
-        if (me.ranks.e > 0 && me.cd.e === 0 && d <= 360) out.push(this.emit('cast_e', { x: me.x, y: me.y }));
-        if (me.ranks.r > 0 && me.cd.r === 0 && d <= 320 && enemyHpRatio < 0.85) out.push(this.emit('cast_r'));
+        if (me.ranks.e > 0 && me.cd.e === 0 && d <= spec.abilities.e.range + 10) out.push(this.emit('cast_e', { x: nearEnemy.x, y: nearEnemy.y }));
+        if (me.ranks.r > 0 && me.cd.r === 0 && d <= THRESH_BOX_RADIUS - 10 && enemyHpRatio < 0.85) out.push(this.emit('cast_r'));
       } else if (this.champion === 'lee_sin') {
         if (me.leeQMarkActive) {
           out.push(this.emit('cast_q'));
         } else if (me.ranks.q > 0 && me.cd.q === 0 && d <= 750) {
           out.push(this.emit('cast_q', { x: aim.x, y: aim.y }));
         }
-        if (me.ranks.e > 0 && me.cd.e === 0 && d <= 260) out.push(this.emit('cast_e'));
+        if (me.ranks.e > 0 && me.cd.e === 0 && d <= spec.abilities.e.range - 15) out.push(this.emit('cast_e'));
         if (me.ranks.w > 0 && me.cd.w === 0 && hpRatio < 0.75) out.push(this.emit('cast_w', { x: me.x, y: me.y }));
       } else if (this.champion === 'master_yi') {
         if (me.ranks.r > 0 && me.cd.r === 0 && d <= 520 && hpRatio > 0.45) out.push(this.emit('cast_r'));
         if (me.ranks.e > 0 && me.cd.e === 0 && d <= 300) out.push(this.emit('cast_e'));
-        if (me.ranks.q > 0 && me.cd.q === 0 && d <= 520) out.push(this.emit('cast_q', { targetId: nearEnemy.id }));
+        if (me.ranks.q > 0 && me.cd.q === 0 && d <= spec.abilities.q.range) out.push(this.emit('cast_q', { targetId: nearEnemy.id }));
         if (me.ranks.w > 0 && me.cd.w === 0 && hpRatio < 0.4) out.push(this.emit('cast_w'));
       }
 
-      const effectiveReach = spec.attackRange + (this.champion === 'jinx' && me.jinxFishbones ? 130 : 0);
+      const effectiveReach =
+        spec.attackRange +
+        (this.champion === 'jinx' && me.jinxFishbones ? JINX_FISHBONES_RANGE_BONUS : 0) +
+        (me.rfcReady ? RFC_RANGE_BONUS : 0);
       if (d <= effectiveReach + 140) {
         out.push(this.emit('attack', { targetId: nearEnemy.id }));
         return out;

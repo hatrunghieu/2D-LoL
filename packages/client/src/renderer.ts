@@ -1,11 +1,16 @@
 import {
   BARON_PIT,
   CHAMPION_SPECS,
+  DARIUS_E_HALF_ANGLE,
+  DARIUS_Q_OUTER_RATIO,
   dist,
   DRAGON_PIT,
+  EMPOWERED_MELEE_RANGE_BONUS,
   GRID_DIM,
   getTerrainAtWorld,
+  JINX_FISHBONES_RANGE_BONUS,
   resolveWallBlink,
+  RFC_RANGE_BONUS,
   RIFT_BUSHES,
   TERRAIN_BLUE_BASE,
   TERRAIN_BLUE_FOUNTAIN,
@@ -14,8 +19,14 @@ import {
   TERRAIN_RED_FOUNTAIN,
   TERRAIN_RIVER,
   TERRAIN_WALL,
+  THRESH_E_BACK_REACH,
+  THRESH_E_HALF_WIDTH,
+  THRESH_E_LENGTH,
   TURRET_RANGE,
   WORLD_SIZE,
+  YASUO_Q3_RADIUS,
+  YASUO_Q3_RANGE,
+  YASUO_W_DIST,
   type ChampionView,
   type MinionView,
   type MonsterView,
@@ -418,8 +429,9 @@ export class RiftRenderer {
       if (input.attackMoveArmed && me && me.alive) {
         const aaRange =
           CHAMPION_SPECS[me.champion].attackRange +
-          (me.champion === 'jinx' && me.jinxFishbones ? 130 : 0) +
-          (me.rfcReady ? 135 : 0);
+          (me.champion === 'jinx' && me.jinxFishbones ? JINX_FISHBONES_RANGE_BONUS : 0) +
+          (me.champion === 'garen' && me.garenQActive ? EMPOWERED_MELEE_RANGE_BONUS : 0) +
+          (me.rfcReady ? RFC_RANGE_BONUS : 0);
         ctx.save();
         ctx.fillStyle = 'rgba(110, 224, 255, 0.06)';
         ctx.strokeStyle = 'rgba(130, 232, 255, 0.85)';
@@ -559,7 +571,9 @@ export class RiftRenderer {
 
   private drawAbilityIndicator(ctx: CanvasRenderingContext2D, me: ChampionView, input: InputController): void {
     const ab = input.indicatorAbility!;
-    const range = CHAMPION_SPECS[me.champion].abilities[ab].range;
+    const key = `${me.champion}_${ab}`;
+    const isYasuoQ3 = key === 'yasuo_q' && me.yasuoQ3Ready;
+    const range = isYasuoQ3 ? YASUO_Q3_RANGE : CHAMPION_SPECS[me.champion].abilities[ab].range;
     if (range <= 0) return;
 
     const dx = input.mouseWorldX - me.x;
@@ -568,7 +582,6 @@ export class RiftRenderer {
     const ux = dx / d;
     const uy = dy / d;
     const ang = Math.atan2(uy, ux);
-    const key = `${me.champion}_${ab}`;
 
     ctx.save();
     // Base subtle range circle
@@ -578,11 +591,21 @@ export class RiftRenderer {
     ctx.beginPath(); ctx.arc(me.x, me.y, Math.min(range, 1600), 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
 
-    const linearSkills = new Set([
-      'ezreal_q', 'ezreal_w', 'ezreal_r', 'ahri_q', 'ahri_e',
-      'lux_q', 'lux_w', 'lux_r', 'lee_sin_q', 'yasuo_q',
-      'jinx_w', 'jinx_r', 'thresh_q'
-    ]);
+    const linearHalfWidths: Record<string, number> = {
+      lee_sin_q: 24,
+      ahri_q: 36,
+      ahri_e: 26,
+      ezreal_q: 24,
+      ezreal_w: 30,
+      ezreal_r: 72,
+      lux_q: 30,
+      lux_w: 40,
+      lux_r: 55,
+      yasuo_q: isYasuoQ3 ? YASUO_Q3_RADIUS : 42,
+      jinx_w: 22,
+      jinx_r: 46,
+      thresh_q: 26
+    };
     const aoeSkills = new Set(['lux_e', 'jinx_e', 'thresh_w']);
     const selfRings = new Set(['darius_q', 'garen_e', 'lee_sin_e', 'thresh_r']);
     const isBlink = key === 'ezreal_e' || key === 'ahri_r' || key === 'lee_sin_w';
@@ -593,10 +616,41 @@ export class RiftRenderer {
       ctx.fillStyle = 'rgba(255, 92, 92, 0.22)';
       ctx.strokeStyle = '#ff6b6b';
       ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, range, -0.45, 0.45); ctx.closePath(); ctx.fill(); ctx.stroke();
-    } else if (linearSkills.has(key)) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, range, -DARIUS_E_HALF_ANGLE, DARIUS_E_HALF_ANGLE);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (key === 'thresh_e') {
+      ctx.translate(me.x, me.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = 'rgba(99, 255, 190, 0.16)';
+      ctx.strokeStyle = 'rgba(99, 255, 190, 0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(-THRESH_E_BACK_REACH, -THRESH_E_HALF_WIDTH, THRESH_E_LENGTH, THRESH_E_HALF_WIDTH * 2);
+      ctx.strokeRect(-THRESH_E_BACK_REACH, -THRESH_E_HALF_WIDTH, THRESH_E_LENGTH, THRESH_E_HALF_WIDTH * 2);
+      const frontX = THRESH_E_LENGTH - THRESH_E_BACK_REACH;
+      ctx.fillStyle = 'rgba(130, 255, 205, 0.72)';
+      ctx.beginPath();
+      ctx.moveTo(frontX, 0);
+      ctx.lineTo(frontX - 38, -50);
+      ctx.lineTo(frontX - 38, 50);
+      ctx.closePath();
+      ctx.fill();
+    } else if (key === 'yasuo_w') {
+      const rank = Math.max(1, me.ranks.w);
+      const wallHw = 165 + rank * 25;
+      ctx.translate(me.x, me.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = 'rgba(130, 216, 255, 0.28)';
+      ctx.strokeStyle = '#82d8ff';
+      ctx.lineWidth = 3;
+      ctx.fillRect(YASUO_W_DIST - 10, -wallHw, 20, wallHw * 2);
+      ctx.strokeRect(YASUO_W_DIST - 10, -wallHw, 20, wallHw * 2);
+    } else if (key in linearHalfWidths) {
       const len = Math.min(range, key === 'ezreal_r' || key === 'jinx_r' || key === 'lux_r' ? 1400 : range);
-      const hw = key === 'ezreal_r' || key === 'jinx_r' ? 56 : key === 'lux_r' ? 46 : 32;
+      const hw = linearHalfWidths[key]!;
       ctx.translate(me.x, me.y);
       ctx.rotate(ang);
       ctx.fillStyle = 'rgba(110, 224, 255, 0.16)';
@@ -608,24 +662,42 @@ export class RiftRenderer {
       ctx.fillStyle = 'rgba(180, 244, 255, 0.72)';
       ctx.beginPath();
       ctx.moveTo(len, 0);
-      ctx.lineTo(len - 34, -hw * 0.9);
-      ctx.lineTo(len - 34, hw * 0.9);
+      ctx.lineTo(len - Math.min(34, hw * 1.1), -hw * 0.9);
+      ctx.lineTo(len - Math.min(34, hw * 1.1), hw * 0.9);
       ctx.closePath();
       ctx.fill();
     } else if (aoeSkills.has(key)) {
       const useD = Math.min(d, range);
       const tx = me.x + ux * useD;
       const ty = me.y + uy * useD;
-      const r = key === 'lux_e' ? 240 : key === 'thresh_w' ? 145 : 130;
-      ctx.fillStyle = 'rgba(110, 224, 255, 0.18)';
-      ctx.strokeStyle = '#7fe8ff';
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(tx, ty, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (key === 'jinx_e') {
+        const px = -uy;
+        const py = ux;
+        ctx.fillStyle = 'rgba(255, 105, 180, 0.2)';
+        ctx.strokeStyle = '#ff69b4';
+        ctx.lineWidth = 2.5;
+        for (const off of [-64, 0, 64]) {
+          ctx.beginPath(); ctx.arc(tx + px * off, ty + py * off, 42, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+      } else {
+        const r = key === 'lux_e' ? 260 : 155;
+        ctx.fillStyle = 'rgba(110, 224, 255, 0.18)';
+        ctx.strokeStyle = '#7fe8ff';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(tx, ty, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
     } else if (selfRings.has(key)) {
       ctx.fillStyle = key === 'darius_q' ? 'rgba(255, 82, 82, 0.14)' : 'rgba(110, 224, 255, 0.14)';
       ctx.strokeStyle = key === 'darius_q' ? '#ff5c5c' : '#7fe8ff';
       ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(me.x, me.y, range, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (key === 'darius_q') {
+        ctx.strokeStyle = 'rgba(255, 160, 140, 0.65)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.arc(me.x, me.y, range * DARIUS_Q_OUTER_RATIO, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
     } else if (isBlink) {
       const useD = Math.min(d, range);
       const aimX = me.x + ux * useD;

@@ -227,6 +227,20 @@ export const SUMMONER_SPELLS = {
 };
 
 export const HERO_RADIUS = 30;
+export const JINX_FISHBONES_RANGE_BONUS = 130;
+export const RFC_RANGE_BONUS = 135;
+export const EMPOWERED_MELEE_RANGE_BONUS = 45;
+export const DARIUS_E_COS_CUTOFF = 0.62;
+export const DARIUS_E_HALF_ANGLE = Math.acos(DARIUS_E_COS_CUTOFF);
+export const DARIUS_Q_OUTER_RATIO = 0.48;
+export const YASUO_Q3_RANGE = 880;
+export const YASUO_Q3_RADIUS = 48;
+export const YASUO_W_DIST = 150;
+export const THRESH_E_BACK_REACH = 120;
+export const THRESH_E_LENGTH = 380;
+export const THRESH_E_HALF_WIDTH = 90;
+export const THRESH_BOX_WALL_DIST = 210;
+export const THRESH_BOX_RADIUS = 240;
 export const MOVE_SPEED_WORLD_SCALE = 1.0;
 export const HOMEGUARD_TICKS = 5 * TICK_RATE; // 5s speed boost leaving fountain
 export const RECONNECT_GRACE_TICKS = 20 * TICK_RATE;

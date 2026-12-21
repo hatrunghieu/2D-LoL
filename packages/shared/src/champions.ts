@@ -73,7 +73,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     passiveName: 'Perseverance',
     passiveShort: 'Regens 3% max HP/s after 6s out of champ/epic combat.',
     abilities: {
-      q: { key: 'q', name: 'Decisive Strike', short: 'Cleanse slows, +35% MS, empowered Silence strike.', range: 160, cooldowns: [8, 8, 8, 8, 8], costs: [0, 0, 0, 0, 0] },
+      q: { key: 'q', name: 'Decisive Strike', short: 'Cleanse slows, +35% MS, empowered Silence strike.', range: 210, cooldowns: [8, 8, 8, 8, 8], costs: [0, 0, 0, 0, 0] },
       w: { key: 'w', name: 'Courage', short: 'Shield + 30% damage reduction for 2.5s.', range: 0, cooldowns: [18, 16.5, 15, 13.5, 12], costs: [0, 0, 0, 0, 0] },
       e: { key: 'e', name: 'Judgment', short: 'Spin through units for 3s, dealing damage and shredding armor.', range: 210, cooldowns: [9, 9, 9, 9, 9], costs: [0, 0, 0, 0, 0] },
       r: { key: 'r', name: 'Demacian Justice', short: 'True damage execute scaling with missing HP.', range: 400, cooldowns: [90, 75, 60], costs: [0, 0, 0] }
@@ -146,7 +146,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     passiveShort: 'Every 6 minion kills or champ takedowns heal Ahri.',
     abilities: {
       q: { key: 'q', name: 'Orb of Deception', short: 'Boomerang orb: Magic out, True damage returning.', range: 780, cooldowns: [7, 7, 7, 7, 7], costs: [55, 65, 75, 85, 95] },
-      w: { key: 'w', name: 'Fox-Fire', short: '+35% MS burst + 3 auto-targeting flame bolts.', range: 520, cooldowns: [8, 7, 6, 5, 4], costs: [30, 30, 30, 30, 30] },
+      w: { key: 'w', name: 'Fox-Fire', short: '+35% MS burst + 3 auto-targeting flame bolts.', range: 560, cooldowns: [8, 7, 6, 5, 4], costs: [30, 30, 30, 30, 30] },
       e: { key: 'e', name: 'Charm', short: 'Charm the first enemy hit, including minions and monsters.', range: 820, cooldowns: [12, 11.5, 11, 10.5, 10], costs: [60, 60, 60, 60, 60] },
       r: { key: 'r', name: 'Spirit Rush', short: '3 wall-hopping dashes firing 3 homing bolts each.', range: 450, cooldowns: [95, 80, 65], costs: [100, 100, 100] }
     }
@@ -254,7 +254,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     passiveShort: 'Hits stack bleed (max 5). At 5 stacks gain Noxian Might (+AD).',
     abilities: {
       q: { key: 'q', name: 'Decimate', short: '0.65s windup ring; outer blade bleeds & heals missing HP.', range: 280, cooldowns: [9, 8, 7, 6, 5], costs: [25, 30, 35, 40, 45] },
-      w: { key: 'w', name: 'Crippling Strike', short: 'Empowered slow strike; refunds mana & CD on kill.', range: 170, cooldowns: [7, 6.5, 6, 5.5, 5], costs: [40, 40, 40, 40, 40] },
+      w: { key: 'w', name: 'Crippling Strike', short: 'Empowered slow strike; refunds mana & CD on kill.', range: 220, cooldowns: [7, 6.5, 6, 5.5, 5], costs: [40, 40, 40, 40, 40] },
       e: { key: 'e', name: 'Apprehend', short: 'Cone axe pull + slow; passive armor penetration.', range: 380, cooldowns: [18, 16, 14, 12, 10], costs: [70, 70, 70, 70, 70] },
       r: { key: 'r', name: 'Noxian Guillotine', short: 'True dmg execute (+20%/bleed). Resets CD on kill!', range: 380, cooldowns: [100, 85, 70], costs: [100, 100, 0] }
     }
@@ -399,8 +399,8 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     abilities: {
       q: { key: 'q', name: 'Death Sentence', short: 'Stun the first enemy hit. Recast to dash to the hooked target.', range: 880, cooldowns: [14, 13, 12, 11, 10], costs: [60, 60, 60, 60, 60] },
       w: { key: 'w', name: 'Dark Passage', short: 'Shield allies. Take the lantern to dash to Thresh.', range: 720, cooldowns: [16, 15, 14, 13, 12], costs: [50, 55, 60, 65, 70] },
-      e: { key: 'e', name: 'Flay', short: 'Directional sweep pushing enemies + slow.', range: 360, cooldowns: [11, 10.5, 10, 9.5, 9], costs: [60, 65, 70, 75, 80] },
-      r: { key: 'r', name: 'The Box', short: 'Summon 5 spectral walls dealing dmg + 90% slow.', range: 340, cooldowns: [90, 75, 60], costs: [100, 100, 100] }
+      e: { key: 'e', name: 'Flay', short: 'Directional sweep pushing enemies + slow.', range: 260, cooldowns: [11, 10.5, 10, 9.5, 9], costs: [60, 65, 70, 75, 80] },
+      r: { key: 'r', name: 'The Box', short: 'Summon 5 spectral walls dealing dmg + 90% slow.', range: 240, cooldowns: [90, 75, 60], costs: [100, 100, 100] }
     }
   }
 };
