@@ -42,8 +42,19 @@
           </div>
 
           <div class="section-row">
-            <label class="field-label">Select Champion (10 Iconic Heroes — 2 per Role)</label>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:wrap;">
+              <label class="field-label" style="margin:0;">Select Champion (10 Iconic Heroes)</label>
+              <div class="role-filter" id="role-filter">
+                <button data-role="all" class="rf-btn active">All</button>
+                <button data-role="top" class="rf-btn">Top</button>
+                <button data-role="jungle" class="rf-btn">Jungle</button>
+                <button data-role="mid" class="rf-btn">Mid</button>
+                <button data-role="adc" class="rf-btn">ADC</button>
+                <button data-role="support" class="rf-btn">Support</button>
+              </div>
+            </div>
             <div class="champ-grid" id="champ-select"></div>
+            <div id="champ-spotlight" class="champ-spotlight"></div>
           </div>
 
           <div class="section-row two-col">
@@ -103,7 +114,10 @@
         <div id="lobby-panel" class="hidden">
           <div class="lobby-header">
             <span>Room Code: <strong id="lobby-code">------</strong> &nbsp;·&nbsp; <small id="lobby-ready-count" style="color:#9ce0b5;">Ready: 0/1</small></span>
-            <button id="copy-code-btn" class="mini-btn">Copy Code</button>
+            <div style="display:flex;gap:6px;">
+              <button id="copy-link-btn" class="mini-btn">Copy Invite Link</button>
+              <button id="copy-code-btn" class="mini-btn">Copy Code</button>
+            </div>
           </div>
           <div class="lobby-controls" id="lobby-controls">
             <label>Team
@@ -191,6 +205,12 @@
         <span class="obj-badge baron hidden" id="hud-baron-badge">BARON</span>
       </div>
 
+      <!-- Target Inspector Frame (left-click any unit) -->
+      <div id="target-frame" class="target-frame hidden"></div>
+
+      <!-- Allied Team Portraits Strip (above minimap) -->
+      <div id="ally-strip" class="ally-strip"></div>
+
       <div id="practice-panel" class="practice-panel hidden">
         <div class="practice-head">
           <span>PRACTICE TOOL</span>
@@ -219,6 +239,7 @@
 
       <!-- Bottom-center Champion Console -->
       <div class="hud-bottom">
+        <div id="hud-buffs" class="hud-buffs"></div>
         <div class="champ-console">
           <div class="console-portrait" id="console-portrait">
             <div class="champ-avatar" id="hud-avatar">
@@ -290,6 +311,9 @@
                 <div class="bar-fill res" id="hud-res-fill"></div>
                 <div class="bar-label" id="hud-res-text">420 / 420</div>
               </div>
+              <div class="bar-bg xp" id="hud-xp-wrap" title="XP">
+                <div class="bar-fill xp" id="hud-xp-fill"></div>
+              </div>
             </div>
           </div>
 
@@ -359,19 +383,25 @@
               <button id="close-shop-btn" class="mini-btn">✕</button>
             </div>
           </div>
-          <div class="shop-tabs" id="shop-tabs">
-            <button data-cat="rec" class="tab-btn active">Recommended</button>
-            <button data-cat="starter" class="tab-btn">Starters</button>
-            <button data-cat="component" class="tab-btn">Components</button>
-            <button data-cat="boots" class="tab-btn">Boots</button>
-            <button data-cat="ad" class="tab-btn">AD / Crit</button>
-            <button data-cat="ap" class="tab-btn">AP</button>
-            <button data-cat="tank" class="tab-btn">Tank</button>
-            <button data-cat="all" class="tab-btn">All</button>
+          <div class="shop-toolbar">
+            <div class="shop-tabs" id="shop-tabs">
+              <button data-cat="rec" class="tab-btn active">Recommended</button>
+              <button data-cat="starter" class="tab-btn">Starters</button>
+              <button data-cat="component" class="tab-btn">Components</button>
+              <button data-cat="boots" class="tab-btn">Boots</button>
+              <button data-cat="ad" class="tab-btn">AD / Crit</button>
+              <button data-cat="ap" class="tab-btn">AP</button>
+              <button data-cat="tank" class="tab-btn">Tank</button>
+              <button data-cat="all" class="tab-btn">All</button>
+            </div>
+            <input id="shop-search" class="shop-search" type="text" placeholder="Search item..." />
           </div>
           <div id="shop-items" class="shop-grid"></div>
           <div class="shop-footer">
-            <span class="shop-footer-hint">Upgrades auto-deduct owned components (even at 6/6 slots) · Right-click inventory to sell</span>
+            <div class="shop-inv-wrap">
+              <span class="shop-footer-hint">Your Bag:</span>
+              <div id="shop-inv-bar" class="shop-inv-bar"></div>
+            </div>
             <button id="shop-undo-btn" class="mini-btn" disabled>Undo</button>
           </div>
         </div>
@@ -412,6 +442,9 @@
         </div>
       </div>
     </div>
+
+    <!-- Floating Hextech Tooltip -->
+    <div id="lol-tooltip" class="lol-tooltip hidden"></div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

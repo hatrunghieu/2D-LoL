@@ -396,12 +396,18 @@ export class RiftRenderer {
         this.drawMonster(ctx, mo, now);
       }
 
-      // 8. Minions
+      // 8. Minions (with subtle Baron purple aura)
       for (const m of snap.minions) {
         if (!m.alive) continue;
         const p = resolvePos('minion', m.id, m.x, m.y);
         const col = m.team === 'blue' ? BLUE : RED;
+        const hasBaron = m.team === 'blue' ? snap.blueBaronTicks > 0 : snap.redBaronTicks > 0;
         ctx.save();
+        if (hasBaron) {
+          ctx.strokeStyle = 'rgba(196, 118, 255, 0.72)';
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(p.x, p.y, m.radius + 5, 0, Math.PI * 2); ctx.stroke();
+        }
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
         ctx.beginPath(); ctx.arc(p.x + 3, p.y + 4, m.radius, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = m.minionKind === 'super' ? '#ffe066' : col;
@@ -421,9 +427,44 @@ export class RiftRenderer {
         ctx.beginPath(); ctx.arc(m.x, m.y, 10 + t * 26, 0, Math.PI * 2); ctx.stroke();
       }
 
-      // 10. Directional Indicator preview (+ wall-blink landing spot preview)
+      // 10. Auto-attack range ring on A-move + directional ability indicator
+      if (input.attackMoveArmed && me && me.alive) {
+        const aaRange =
+          CHAMPION_SPECS[me.champion].attackRange +
+          (me.champion === 'jinx' && me.jinxFishbones ? 130 : 0) +
+          (me.rfcReady ? 135 : 0);
+        ctx.save();
+        ctx.fillStyle = 'rgba(110, 224, 255, 0.06)';
+        ctx.strokeStyle = 'rgba(130, 232, 255, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(me.x, me.y, aaRange, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
       if (input.indicatorAbility && me && me.alive) {
         this.drawAbilityIndicator(ctx, me, input);
+      }
+
+      // 10b. Hover & Selection rings
+      if (input.selectedTargetId !== null || input.hoveredUnitId !== null) {
+        const drawRing = (uid: number | null, color: string, dashed: boolean) => {
+          if (uid === null) return;
+          const u =
+            snap.champions.find((c) => c.id === uid && c.alive) ??
+            snap.monsters.find((m) => m.id === uid && m.alive) ??
+            snap.structures.find((s) => s.id === uid && s.alive) ??
+            snap.minions.find((m) => m.id === uid && m.alive);
+          if (!u) return;
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          if (dashed) ctx.setLineDash([8, 6]);
+          ctx.beginPath(); ctx.arc(u.x, u.y, u.radius + 9, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        };
+        drawRing(input.selectedTargetId, '#f0d38c', true);
+        if (input.hoveredUnitId !== input.selectedTargetId) {
+          drawRing(input.hoveredUnitId, 'rgba(255, 92, 92, 0.85)', false);
+        }
       }
 
       // 11. Champions (real circular avatar portraits + active buffs & debuffs)
@@ -505,8 +546,24 @@ export class RiftRenderer {
 
     ctx.restore();
     if (snap) {
-      this.drawMinimap(ctx, camera, snap, myTeam, mySlot);
       const me = snap.champions.find((c) => c.slot === mySlot);
+      // Low-HP pulsing crimson vignette
+      if (me && me.alive && me.hp / me.maxHp < 0.22) {
+        const pulse = 0.2 + 0.14 * Math.sin(now * 0.008);
+        const vg = ctx.createRadialGradient(
+          camera.cssWidth / 2,
+          camera.cssHeight / 2,
+          Math.min(camera.cssWidth, camera.cssHeight) * 0.34,
+          camera.cssWidth / 2,
+          camera.cssHeight / 2,
+          Math.max(camera.cssWidth, camera.cssHeight) * 0.65
+        );
+        vg.addColorStop(0, 'rgba(220, 20, 20, 0)');
+        vg.addColorStop(1, `rgba(200, 20, 20, ${pulse})`);
+        ctx.fillStyle = vg;
+        ctx.fillRect(0, 0, camera.cssWidth, camera.cssHeight);
+      }
+      this.drawMinimap(ctx, camera, snap, myTeam, mySlot);
       if (me && me.alive) this.drawCastBar(ctx, camera, me, snap, now);
     }
     if (input.pingWheel?.active) this.drawPingWheel(ctx, input.pingWheel);

@@ -34,6 +34,8 @@ export class InputController {
   public attackMoveArmed = false;
   public spaceHeld = false;
   public tabHeld = false;
+  public selectedTargetId: number | null = null;
+  public hoveredUnitId: number | null = null;
   public mouseClientX = 0;
   public mouseClientY = 0;
   public mouseWorldX = 4000;
@@ -136,6 +138,25 @@ export class InputController {
     if (dx !== 0 || dy !== 0) this.camera.pan(dx, dy);
   }
 
+  private findAnyUnitAt(wx: number, wy: number): { id: number; x: number; y: number; enemy: boolean } | null {
+    const snap = this.getSnap();
+    if (!snap) return null;
+    const myTeam = this.getTeam();
+    for (const c of snap.champions) {
+      if (c.alive && dist(wx, wy, c.x, c.y) <= c.radius + 18) return { id: c.id, x: c.x, y: c.y, enemy: c.team !== myTeam };
+    }
+    for (const mo of snap.monsters) {
+      if (mo.alive && dist(wx, wy, mo.x, mo.y) <= mo.radius + 18) return { id: mo.id, x: mo.x, y: mo.y, enemy: true };
+    }
+    for (const s of snap.structures) {
+      if (s.alive && dist(wx, wy, s.x, s.y) <= s.radius + 14) return { id: s.id, x: s.x, y: s.y, enemy: s.team !== myTeam };
+    }
+    for (const m of snap.minions) {
+      if (m.alive && dist(wx, wy, m.x, m.y) <= m.radius + 16) return { id: m.id, x: m.x, y: m.y, enemy: m.team !== myTeam };
+    }
+    return null;
+  }
+
   private findTargetAt(wx: number, wy: number): { id: number; x: number; y: number } | null {
     const snap = this.getSnap();
     if (!snap) return null;
@@ -202,6 +223,10 @@ export class InputController {
     const w = this.camera.screenToWorld(this.canvas, e.clientX, e.clientY);
     this.mouseWorldX = w.x;
     this.mouseWorldY = w.y;
+    const hovered = this.findAnyUnitAt(w.x, w.y);
+    this.hoveredUnitId = hovered?.id ?? null;
+    this.canvas.classList.toggle('cursor-attack', Boolean(hovered?.enemy && !this.attackMoveArmed));
+    this.canvas.classList.toggle('cursor-amove', this.attackMoveArmed);
     if (this.minimapDragging && this.active) {
       const mw = this.camera.screenToMinimapWorld(this.canvas, e.clientX, e.clientY);
       if (mw) this.camera.centerOn(mw.x, mw.y);
@@ -272,9 +297,14 @@ export class InputController {
       }
       if (this.attackMoveArmed) {
         this.attackMoveArmed = false;
+        this.canvas.classList.remove('cursor-amove');
         this.emit('attack_move', { x: w.x, y: w.y });
         this.markers.push({ x: w.x, y: w.y, kind: 'attack', at: performance.now() });
+        return;
       }
+      // Left-click selects a unit for the Target Inspector frame
+      const picked = this.findAnyUnitAt(w.x, w.y);
+      this.selectedTargetId = picked?.id ?? null;
     }
   }
 
@@ -366,7 +396,7 @@ export class InputController {
     if (k === 's' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
     if (k === 'a' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
     if (k === 'g') { this.openPingWheel('key', this.mouseClientX, this.mouseClientY, 'danger'); return; }
-    if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; this.pingWheel = null; return; }
+    if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; this.pingWheel = null; this.selectedTargetId = null; this.canvas.classList.remove('cursor-amove'); return; }
 
     if ((k === 'd' && !this.wasdPan) || k === 'f' || (this.wasdPan && k === 'q')) {
       const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
