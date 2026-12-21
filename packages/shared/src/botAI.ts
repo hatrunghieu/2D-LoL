@@ -195,10 +195,14 @@ export class RiftBotAI {
 
     const hpRatio = me.hp / me.maxHp;
 
-    // 2b. Zhonya's Hourglass emergency stasis when critically low in combat
+    // 2b. Active defensive items (Zhonya's Hourglass & Locket of the Iron Solari)
     const zhonyaSlot = me.items.findIndex((id) => id === 'zhonyas');
     if (zhonyaSlot !== -1 && hpRatio < 0.22 && enemyChamps.some((e) => dist(me.x, me.y, e.x, e.y) < 520)) {
       out.push(this.emit('use_item', { itemSlot: zhonyaSlot }));
+    }
+    const locketSlot = me.items.findIndex((id) => id === 'locket');
+    if (locketSlot !== -1 && me.locketCd <= 0 && hpRatio < 0.45 && enemyChamps.some((e) => dist(me.x, me.y, e.x, e.y) < 620)) {
+      out.push(this.emit('use_item', { itemSlot: locketSlot }));
     }
 
     // 2c. Incoming skillshot reaction (Yasuo Wind Wall or Hard-bot sidestep)
@@ -391,7 +395,7 @@ export class RiftBotAI {
     // 5. Jungler route (Lee Sin, Master Yi, etc.)
     if (this.role === 'jungle' && tick < 12 * 60 * 30) {
       const side = this.team === 'blue' ? '_b' : '_r';
-      const order = [`blue_sentinel${side}`, `wolves${side}`, `raptors${side}`, `red_bramble${side}`, 'dragon', 'baron'];
+      const order = [`blue_sentinel${side}`, `gromp${side}`, `wolves${side}`, `raptors${side}`, `red_bramble${side}`, `krugs${side}`, 'scuttler_top', 'scuttler_bot', 'dragon', 'baron'];
       for (let i = 0; i < order.length; i++) {
         const cid = order[(this.campIndex + i) % order.length]!;
         const mo = obs.monsters.find((m) => m.campId === cid && m.alive);

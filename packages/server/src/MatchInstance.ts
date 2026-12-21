@@ -188,6 +188,8 @@ export class MatchInstance {
       baronRespawnTick: snap.baronRespawnTick,
       blueBaronTicks: snap.blueBaronTicks,
       redBaronTicks: snap.redBaronTicks,
+      blueElderTicks: snap.blueElderTicks,
+      redElderTicks: snap.redElderTicks,
       champions: snap.champions,
       minions: snap.minions,
       projectiles: snap.projectiles,

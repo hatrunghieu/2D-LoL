@@ -47,7 +47,15 @@ interface Effect {
     | 'jinx_r_boom'
     | 'thresh_e_flay'
     | 'thresh_r_box'
-    | 'plate_break';
+    | 'plate_break'
+    | 'locket_shield'
+    | 'banshee_pop'
+    | 'kraken_proc'
+    | 'ludens_proc'
+    | 'sunfire_pulse'
+    | 'elder_execute'
+    | 'fountain_laser'
+    | 'herald_charge';
   x: number;
   y: number;
   toX?: number;
@@ -624,6 +632,45 @@ export class VfxSystem {
         });
         this.emitBurst(ev.x, ev.y, 18, 100, 320, 4, 9, 0.28, 0.55, ['#ffd24d', '#f5a623', '#fff6c2'], 'spark');
         break;
+
+      case 'locket_shield':
+        this.pushEffect({ kind: 'locket_shield', x: ev.x, y: ev.y, radius: ev.radius ?? 650, color: '#ffe478', secondary: '#ffffff', duration: 0.55 });
+        this.emitBurst(ev.x, ev.y, 16, 90, 260, 4, 8, 0.25, 0.5, ['#ffe478', '#ffffff'], 'star');
+        break;
+
+      case 'banshee_pop':
+        this.pushEffect({ kind: 'banshee_pop', x: ev.x, y: ev.y, color: '#b478ff', secondary: '#f2e0ff', duration: 0.36 });
+        this.emitBurst(ev.x, ev.y, 12, 80, 240, 4, 7, 0.18, 0.34, ['#b478ff', '#e8c4ff'], 'star');
+        break;
+
+      case 'kraken_proc':
+        this.pushEffect({ kind: 'kraken_proc', x: ev.x, y: ev.y, color: '#4ef2ff', secondary: '#fff6c2', duration: 0.3 });
+        this.emitBurst(ev.x, ev.y, 12, 100, 280, 3, 7, 0.15, 0.3, ['#4ef2ff', '#ffffff'], 'spark');
+        break;
+
+      case 'ludens_proc':
+        this.pushEffect({ kind: 'ludens_proc', x: ev.x, y: ev.y, radius: ev.radius ?? 320, color: '#c07aff', secondary: '#7ef2ff', duration: 0.4 });
+        this.emitBurst(ev.x, ev.y, 14, 90, 290, 4, 8, 0.2, 0.38, ['#c07aff', '#7ef2ff', '#ffffff'], 'star');
+        break;
+
+      case 'sunfire_pulse':
+        this.pushEffect({ kind: 'sunfire_pulse', x: ev.x, y: ev.y, radius: ev.radius ?? 260, color: '#ff8e32', secondary: '#ffd859', duration: 0.42 });
+        break;
+
+      case 'elder_execute':
+        this.addShake(7.5);
+        this.pushEffect({ kind: 'elder_execute', x: ev.x, y: ev.y, color: '#fff4c4', secondary: '#ff6e32', duration: 0.62 });
+        this.emitBurst(ev.x, ev.y, 26, 120, 440, 5, 11, 0.25, 0.58, ['#ffffff', '#ffe478', '#ff6e32'], 'star');
+        break;
+
+      case 'fountain_laser':
+        this.pushEffect({ kind: 'fountain_laser', x: ev.x, y: ev.y, toX: ev.toX ?? ev.x, toY: ev.toY ?? ev.y, color: ev.team === 'blue' ? '#60d7ff' : '#ff5555', secondary: '#ffffff', duration: 0.35 });
+        break;
+
+      case 'herald_charge':
+        this.addShake(6);
+        this.pushEffect({ kind: 'herald_charge', x: ev.x, y: ev.y, toX: ev.toX ?? ev.x, toY: ev.toY ?? ev.y, color: '#a864ff', secondary: '#e4c4ff', duration: 0.6 });
+        break;
     }
   }
 
@@ -1052,6 +1099,35 @@ export class VfxSystem {
         ctx.strokeStyle = e.color;
         ctx.lineWidth = 7 * inv + 1;
         ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'locket_shield' || e.kind === 'ludens_proc' || e.kind === 'sunfire_pulse') {
+        const maxR = e.radius ?? 260;
+        const rad = 24 + easeOutCubic(t) * (maxR - 24);
+        ctx.globalAlpha = inv * 0.72;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = (e.kind === 'sunfire_pulse' ? 8 : 6) * inv + 2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'banshee_pop' || e.kind === 'kraken_proc') {
+        const rad = 18 + easeOutCubic(t) * 62;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 6 * inv + 1;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+      } else if (e.kind === 'elder_execute') {
+        const rad = 22 + easeOutCubic(t) * 145;
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = 10 * inv + 2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, rad, 0, Math.PI * 2); ctx.stroke();
+        drawFourPointStar(ctx, e.x, e.y, 70 * (0.4 + 0.7 * inv), e.secondary);
+      } else if ((e.kind === 'fountain_laser' || e.kind === 'herald_charge') && e.toX !== undefined && e.toY !== undefined) {
+        ctx.globalAlpha = inv;
+        ctx.strokeStyle = e.color;
+        ctx.lineWidth = (e.kind === 'fountain_laser' ? 16 : 22) * inv + 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.toX, e.toY); ctx.stroke();
+        ctx.strokeStyle = e.secondary;
+        ctx.lineWidth = 5 * inv;
+        ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.toX, e.toY); ctx.stroke();
       }
 
       ctx.restore();

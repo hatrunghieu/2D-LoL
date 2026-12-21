@@ -310,6 +310,20 @@ export class RiftRenderer {
           ctx.beginPath(); ctx.arc(z.x, z.y, 20 + pulse * 6, 0, Math.PI * 2); ctx.stroke();
           ctx.fillStyle = '#e8fff6';
           ctx.beginPath(); ctx.arc(z.x, z.y, 9, 0, Math.PI * 2); ctx.fill();
+          if (z.team === myTeam) {
+            ctx.fillStyle = '#d8fff0';
+            ctx.font = '800 11px system-ui';
+            ctx.textAlign = 'center';
+            ctx.fillText('RMB', z.x, z.y - 30);
+          }
+        } else if (z.kind === 'scuttler_shrine') {
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+          ctx.fillStyle = z.team === 'blue' ? `rgba(70, 200, 255, ${0.14 + pulse * 0.1})` : `rgba(255, 110, 95, ${0.14 + pulse * 0.1})`;
+          ctx.strokeStyle = z.team === 'blue' ? '#5ed2ff' : '#ff7b6b';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([12, 8]);
+          ctx.beginPath(); ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.setLineDash([]);
         } else if (z.kind === 'thresh_wall') {
           const hw = z.halfWidth ?? 120;
           const tx = z.dirX ?? 1;
@@ -1066,9 +1080,10 @@ export class RiftRenderer {
 
     if (mo.campKind === 'dragon') {
       const flap = Math.sin(now * 0.005) * 14;
+      const elder = Boolean(mo.isElder);
       // Swept drake wings
-      ctx.fillStyle = '#a85d22';
-      ctx.strokeStyle = '#331708';
+      ctx.fillStyle = elder ? '#fff2c2' : '#a85d22';
+      ctx.strokeStyle = elder ? '#ff8e32' : '#331708';
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(0, -10);
@@ -1081,10 +1096,44 @@ export class RiftRenderer {
       ctx.fill();
       ctx.stroke();
       // Body & glowing chest
-      ctx.fillStyle = '#f0a63a';
+      ctx.fillStyle = elder ? '#ffcb47' : '#f0a63a';
       ctx.beginPath(); ctx.arc(0, 0, 32, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#fff3b0';
       ctx.beginPath(); ctx.arc(0, 8, 11, 0, Math.PI * 2); ctx.fill();
+    } else if (mo.campKind === 'herald') {
+      const bob = Math.sin(now * 0.004) * 4;
+      ctx.fillStyle = 'rgba(160, 96, 255, 0.28)';
+      ctx.beginPath(); ctx.arc(0, 0, mo.radius + 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#48246b';
+      ctx.strokeStyle = '#c48eff';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(0, bob, mo.radius * 0.78, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#e89eff';
+      ctx.beginPath(); ctx.ellipse(0, -4 + bob, 14, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1d0829';
+      ctx.beginPath(); ctx.arc(0, -4 + bob, 4, 0, Math.PI * 2); ctx.fill();
+    } else if (mo.campKind === 'gromp') {
+      ctx.fillStyle = '#3b4a5e';
+      ctx.strokeStyle = '#9ef266';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(0, 0, mo.radius * 0.9, mo.radius * 0.75, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#c6ff6b';
+      ctx.beginPath(); ctx.arc(-10, -8, 5, 0, Math.PI * 2); ctx.arc(10, -8, 5, 0, Math.PI * 2); ctx.fill();
+    } else if (mo.campKind === 'krugs') {
+      for (const off of [{ x: -15, y: 12, r: 12 }, { x: 14, y: 8, r: 14 }, { x: 0, y: -6, r: 19 }]) {
+        ctx.fillStyle = '#8b7355';
+        ctx.strokeStyle = '#2d2318';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(off.x, off.y, off.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    } else if (mo.campKind === 'scuttler') {
+      const bob = Math.sin(now * 0.008) * 3;
+      ctx.fillStyle = '#2c8a7a';
+      ctx.strokeStyle = '#8cffd8';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(0, bob, 20, 14, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#d4fff0';
+      ctx.beginPath(); ctx.arc(-6, -4 + bob, 3, 0, Math.PI * 2); ctx.arc(6, -4 + bob, 3, 0, Math.PI * 2); ctx.fill();
     } else if (mo.campKind === 'baron') {
       const bob = Math.sin(now * 0.0035) * 5;
       // Coiled Void serpent aura
@@ -1295,6 +1344,18 @@ export class RiftRenderer {
       ctx.strokeStyle = '#fff5b8';
       ctx.lineWidth = 4;
       ctx.beginPath(); ctx.arc(0, 0, c.radius + 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    if (c.bansheeReady) {
+      ctx.strokeStyle = 'rgba(186, 120, 255, 0.72)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 15, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (c.elderBuff) {
+      ctx.strokeStyle = 'rgba(255, 232, 120, 0.9)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([12, 6]);
+      ctx.beginPath(); ctx.arc(0, 0, c.radius + 22, -now * 0.004, -now * 0.004 + Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
     }
     if (c.gaReady) {
       ctx.strokeStyle = 'rgba(255, 224, 110, 0.72)';

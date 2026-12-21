@@ -4,9 +4,10 @@ import type { PingKind } from '@glasswake/shared';
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
+  public volume = 0.7;
 
   private ensure(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || this.volume <= 0) return null;
     if (!this.ctx && typeof AudioContext !== 'undefined') this.ctx = new AudioContext();
     if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume();
     return this.ctx;
@@ -21,7 +22,8 @@ export class AudioEngine {
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t);
     osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t + dur);
-    g.gain.setValueAtTime(vol, t);
+    const scaled = Math.max(0.001, vol * this.volume);
+    g.gain.setValueAtTime(scaled, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     osc.connect(g);
     g.connect(ctx.destination);
@@ -38,6 +40,39 @@ export class AudioEngine {
     } else if (ab === 'exhaust') this.tone(360, 140, 0.22, 'sawtooth', 0.055);
     else if (ab === 'ghost') this.tone(480, 860, 0.2, 'triangle', 0.06);
     else this.tone(420, 210, 0.11, 'triangle', 0.05);
+  }
+
+  public playHit(ranged = false): void {
+    this.tone(ranged ? 580 : 210, ranged ? 260 : 90, 0.06, ranged ? 'sine' : 'triangle', 0.032);
+  }
+
+  public playLevelUp(): void {
+    this.tone(440, 554, 0.14, 'triangle', 0.065);
+    setTimeout(() => this.tone(554, 659, 0.14, 'triangle', 0.065), 90);
+    setTimeout(() => this.tone(659, 880, 0.22, 'sine', 0.075), 180);
+  }
+
+  public playZhonya(): void {
+    this.tone(980, 1180, 0.28, 'sine', 0.08);
+    setTimeout(() => this.tone(1320, 660, 0.35, 'triangle', 0.06), 60);
+  }
+
+  public playLocket(): void {
+    this.tone(380, 760, 0.22, 'sine', 0.075);
+    setTimeout(() => this.tone(570, 920, 0.2, 'triangle', 0.055), 70);
+  }
+
+  public playBansheePop(): void {
+    this.tone(760, 220, 0.2, 'sawtooth', 0.06);
+  }
+
+  public playElderExecute(): void {
+    this.tone(180, 60, 0.32, 'sawtooth', 0.1);
+    setTimeout(() => this.tone(620, 90, 0.28, 'square', 0.06), 40);
+  }
+
+  public playFountainLaser(): void {
+    this.tone(1100, 260, 0.24, 'sawtooth', 0.07);
   }
 
   public playGold(): void { this.tone(920, 1280, 0.08, 'triangle', 0.045); }

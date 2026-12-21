@@ -110,7 +110,12 @@ export const GOLD_REWARDS = {
   inhibitor: 150,
   buffCamp: 110,
   smallCamp: 85,
+  gromp: 90,
+  krugs: 95,
+  scuttler: 75,
+  herald: 250,
   dragon: 250,
+  elder: 350,
   baron: 300
 } as const;
 
@@ -123,7 +128,12 @@ export const XP_REWARDS = {
   championPerLevel: 45,
   buffCamp: 140,
   smallCamp: 105,
+  gromp: 130,
+  krugs: 135,
+  scuttler: 110,
+  herald: 240,
   dragon: 220,
+  elder: 320,
   baron: 300
 } as const;
 
@@ -153,6 +163,9 @@ export const LEVEL_XP: readonly number[] = [
 export const WAVE_FIRST_TICK = 20 * TICK_RATE; // 0:20
 export const WAVE_INTERVAL_TICKS = 28 * TICK_RATE; // every 28s
 export const INHIB_RESPAWN_TICKS = 240 * TICK_RATE; // 4:00
+export const HERALD_SPAWN_TICK = 6 * 60 * TICK_RATE; // 6:00
+export const ELDER_BUFF_TICKS = 150 * TICK_RATE; // 2:30
+export const SCUTTLER_SHRINE_TICKS = 75 * TICK_RATE; // 1:15
 
 export const TURRET_RANGE = 560;
 export const TURRET_RADIUS = 46;

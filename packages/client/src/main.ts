@@ -22,7 +22,7 @@ import {
 import { AssetCache, champAvatarUrl, itemIconUrl, skillIconUrl, summonerIconUrl } from './assets.js';
 import { AudioEngine } from './audio.js';
 import { Camera } from './camera.js';
-import { InputController } from './input.js';
+import { InputController, type CastMode } from './input.js';
 import { RiftRenderer } from './renderer.js';
 import { RiftTileCache } from './tileCache.js';
 import { LocalRiftTransport, type IGameTransport } from './transport.js';
@@ -224,6 +224,10 @@ $<HTMLInputElement>('chat-input').addEventListener('keydown', (e) => {
     ci.blur();
     ci.classList.add('hidden');
     if (!raw) return;
+    if (raw.toLowerCase() === '/ff') {
+      input.emit('surrender');
+      return;
+    }
     const isAll = raw.toLowerCase().startsWith('/all ');
     const text = isAll ? raw.slice(5).trim() : raw;
     if (!text) return;
@@ -357,6 +361,12 @@ function wireTransport(t: IGameTransport): void {
         audio.playCast(ev.ability);
       } else if (ev.type === 'vfx') {
         renderer.handleSimEvent(ev);
+        if (ev.kind === 'level_up') audio.playLevelUp();
+        else if (ev.kind === 'zhonya_stasis') audio.playZhonya();
+        else if (ev.kind === 'locket_shield') audio.playLocket();
+        else if (ev.kind === 'banshee_pop') audio.playBansheePop();
+        else if (ev.kind === 'elder_execute') audio.playElderExecute();
+        else if (ev.kind === 'fountain_laser') audio.playFountainLaser();
       } else if (ev.type === 'beam_fire') {
         renderer.handleSimEvent(ev);
         audio.playCast('r');
@@ -401,6 +411,7 @@ function wireTransport(t: IGameTransport): void {
       $('res-kda').textContent = `${me?.kills ?? 0}/${me?.deaths ?? 0}/${me?.assists ?? 0}`;
       $('res-cs').textContent = String(me?.cs ?? 0);
       $('res-score').textContent = `${snap.blueKills} - ${snap.redKills}`;
+      renderResultScoreboard(snap);
       $('result-overlay').classList.remove('hidden');
       audio.playEnd(win);
     }
@@ -526,7 +537,9 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
       const cdHtml =
         id === 'zhonyas' && me.zhonyaCd > 0
           ? `<div class="cd-mask">${Math.ceil(me.zhonyaCd / TICK_RATE)}</div>`
-          : '';
+          : id === 'locket' && me.locketCd > 0
+            ? `<div class="cd-mask">${Math.ceil(me.locketCd / TICK_RATE)}</div>`
+            : '';
       cell.innerHTML = `${keyTag}<img class="inv-icon" src="${itemIconUrl(id)}" alt="${itemName}" onerror="this.remove();" />${cdHtml}`;
       cell.title = `${itemName}${spec?.activeEffect ? ` [${idx + 1} Use]` : ''} (Right-click in fountain to sell)`;
       cell.addEventListener('click', () => {
@@ -553,6 +566,35 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   } else {
     resp.classList.add('hidden');
   }
+}
+
+function renderResultScoreboard(snap: RiftSnapshot): void {
+  const host = $('result-scoreboard');
+  const maxDmg = Math.max(100, ...snap.champions.map((c) => c.damageDealt ?? 0));
+  const buildCol = (team: Team) => {
+    const col = team === 'blue' ? '#46a8f5' : '#eb5e55';
+    return `<div>${snap.champions
+      .filter((c) => c.team === team)
+      .map((c) => {
+        const dmg = c.damageDealt ?? 0;
+        const pct = Math.min(100, Math.round((dmg / maxDmg) * 100));
+        const itemsHtml = c.items
+          .filter(Boolean)
+          .map((id) => `<img class="rsb-item" src="${itemIconUrl(id!)}" title="${ITEM_BY_ID[id!]?.name ?? id}" alt="" />`)
+          .join('');
+        return `<div class="rsb-row">
+          <div class="rsb-top">
+            <span class="sb-row-left"><img class="mini-avatar" src="${champAvatarUrl(c.champion)}" alt="" /><b>Lv${c.level} ${CHAMPION_SPECS[c.champion].name}</b></span>
+            <span>${c.kills}/${c.deaths}/${c.assists} · ${c.cs} CS · ${Math.floor(c.gold)}g</span>
+          </div>
+          <div class="rsb-items">${itemsHtml}</div>
+          <div class="rsb-dmg-bg" title="Damage to Champions: ${dmg}"><div class="rsb-dmg-fill" style="width:${pct}%;background:${col};"></div></div>
+          <div style="font-size:9.5px;color:#93a7b8;text-align:right;">${dmg.toLocaleString()} dmg</div>
+        </div>`;
+      })
+      .join('')}</div>`;
+  };
+  host.innerHTML = buildCol('blue') + buildCol('red');
 }
 
 function renderScoreboard(snap: RiftSnapshot): void {
@@ -608,6 +650,9 @@ function renderLobby(room: RoomStateInfo): void {
   if (room.botDifficulty) {
     $<HTMLSelectElement>('lobby-diff-select').value = room.botDifficulty;
   }
+  const humans = room.slots.filter((s) => !s.isBot);
+  const readyHumans = humans.filter((s) => s.ready).length;
+  $('lobby-ready-count').textContent = `Ready: ${readyHumans}/${humans.length || 1}`;
   const blueEl = $('lobby-blue');
   const redEl = $('lobby-red');
   blueEl.innerHTML = '';
@@ -676,14 +721,47 @@ document.querySelectorAll('#team-select .seg-btn').forEach((btn) => {
   });
 });
 
-const setCast = (cm: 'quick' | 'indicator') => {
+const setCast = (cm: CastMode) => {
   input.castMode = cm;
   input.indicatorAbility = null;
-  document.querySelectorAll('#cast-select .seg-btn').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cast === cm));
-  $('hud-cast-btn').textContent = cm === 'quick' ? 'Quick' : 'Indic';
+  document.querySelectorAll('#cast-select .seg-btn').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.cast === cm || (cm === 'quick_indicator' && (b as HTMLElement).dataset.cast === 'indicator')));
+  $('hud-cast-btn').textContent = cm === 'quick' ? 'Quick' : cm === 'quick_indicator' ? 'Q+Ind' : 'Norm';
+  $<HTMLSelectElement>('set-cast-select').value = cm;
 };
-document.querySelectorAll('#cast-select .seg-btn').forEach((btn) => btn.addEventListener('click', () => setCast((btn as HTMLElement).dataset.cast as 'quick' | 'indicator')));
-$('hud-cast-btn').addEventListener('click', () => setCast(input.castMode === 'quick' ? 'indicator' : 'quick'));
+document.querySelectorAll('#cast-select .seg-btn').forEach((btn) =>
+  btn.addEventListener('click', () => {
+    const raw = (btn as HTMLElement).dataset.cast;
+    setCast(raw === 'indicator' ? 'quick_indicator' : 'quick');
+  })
+);
+$('hud-cast-btn').addEventListener('click', () =>
+  setCast(input.castMode === 'quick' ? 'quick_indicator' : input.castMode === 'quick_indicator' ? 'normal' : 'quick')
+);
+$('hud-settings-btn').addEventListener('click', () => $('settings-modal').classList.toggle('hidden'));
+$('close-settings-btn').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
+$<HTMLSelectElement>('set-cast-select').addEventListener('change', (e) => setCast((e.target as HTMLSelectElement).value as CastMode));
+$<HTMLInputElement>('set-vol-range').addEventListener('input', (e) => {
+  const v = Number((e.target as HTMLInputElement).value);
+  audio.volume = Math.max(0, Math.min(1, v / 100));
+  $('set-vol-pct').textContent = `${v}%`;
+});
+$<HTMLInputElement>('set-wasd-check').addEventListener('change', (e) => {
+  input.wasdPan = (e.target as HTMLInputElement).checked;
+});
+$('surrender-btn').addEventListener('click', () => {
+  $('settings-modal').classList.add('hidden');
+  input.emit('surrender');
+});
+document.querySelectorAll('.touch-bar button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const t = (btn as HTMLElement).dataset.touch;
+    if (t === 'shop') toggleShop();
+    else if (t === 'b') input.emit('recall');
+    else if (t === 'q' || t === 'w' || t === 'e' || t === 'r' || t === 'd' || t === 'f') {
+      input.emit(`cast_${t}` as 'cast_q', { x: input.mouseWorldX, y: input.mouseWorldY });
+    }
+  });
+});
 $('hud-lock-btn').addEventListener('click', () => { camera.locked = !camera.locked; $('hud-lock-btn').textContent = camera.locked ? 'Cam: Lock' : 'Cam: Free'; });
 $('hud-mute-btn').addEventListener('click', () => { audio.muted = !audio.muted; $('hud-mute-btn').textContent = audio.muted ? 'Muted' : 'SFX'; });
 

@@ -25,8 +25,11 @@ export interface PingWheelState {
   selected: PingKind;
 }
 
+export type CastMode = 'quick' | 'quick_indicator' | 'normal';
+
 export class InputController {
-  public castMode: 'quick' | 'indicator' = 'quick';
+  public castMode: CastMode = 'quick';
+  public wasdPan = false;
   public indicatorAbility: AbilityKey | null = null;
   public attackMoveArmed = false;
   public spaceHeld = false;
@@ -37,6 +40,7 @@ export class InputController {
   public mouseWorldY = 4000;
   public markers: GroundMarker[] = [];
   public pingWheel: PingWheelState | null = null;
+  private keysHeld = new Set<string>();
 
   public onOpenChat: (() => void) | null = null;
   private canvas: HTMLCanvasElement;
@@ -63,6 +67,7 @@ export class InputController {
   };
   private bKeyDown = (e: KeyboardEvent) => this.onKeyDown(e);
   private bKeyUp = (e: KeyboardEvent) => this.onKeyUp(e);
+  private bTouch = (e: TouchEvent) => this.onTouchStart(e);
   private bBlur = () => {
     this.indicatorAbility = null;
     this.attackMoveArmed = false;
@@ -70,6 +75,7 @@ export class InputController {
     this.tabHeld = false;
     this.minimapDragging = false;
     this.pingWheel = null;
+    this.keysHeld.clear();
   };
 
   constructor(
@@ -92,6 +98,7 @@ export class InputController {
     canvas.addEventListener('contextmenu', this.bCtx);
     canvas.addEventListener('mousemove', this.bMove);
     canvas.addEventListener('mousedown', this.bDown);
+    canvas.addEventListener('touchstart', this.bTouch, { passive: false });
     window.addEventListener('mouseup', this.bUp);
     window.addEventListener('keydown', this.bKeyDown);
     window.addEventListener('keyup', this.bKeyUp);
@@ -118,6 +125,10 @@ export class InputController {
     const speed = 1350 * dtSec;
     let dx = 0;
     let dy = 0;
+    if (this.keysHeld.has('arrowleft') || (this.wasdPan && this.keysHeld.has('a'))) dx -= speed;
+    if (this.keysHeld.has('arrowright') || (this.wasdPan && this.keysHeld.has('d'))) dx += speed;
+    if (this.keysHeld.has('arrowup') || (this.wasdPan && this.keysHeld.has('w'))) dy -= speed;
+    if (this.keysHeld.has('arrowdown') || (this.wasdPan && this.keysHeld.has('s'))) dy += speed;
     if (this.mouseClientX > 0 && this.mouseClientX < edge) dx -= speed;
     else if (this.mouseClientX > this.camera.cssWidth - edge) dx += speed;
     if (this.mouseClientY > 0 && this.mouseClientY < edge) dy -= speed;
@@ -227,6 +238,19 @@ export class InputController {
     if (e.button === 2) {
       this.indicatorAbility = null;
       this.attackMoveArmed = false;
+      // Right-click allied Thresh Lantern to dash to Thresh!
+      const snap = this.getSnap();
+      const myTeam = this.getTeam();
+      if (snap) {
+        const lantern = snap.zones.find(
+          (z) => z.kind === 'thresh_lantern' && z.team === myTeam && dist(w.x, w.y, z.x, z.y) <= 135
+        );
+        if (lantern) {
+          this.emit('take_lantern');
+          this.markers.push({ x: lantern.x, y: lantern.y, kind: 'move', at: performance.now() });
+          return;
+        }
+      }
       const target = this.findTargetAt(w.x, w.y);
       if (target) {
         this.emit('attack', { targetId: target.id });
@@ -254,6 +278,40 @@ export class InputController {
     }
   }
 
+  private onTouchStart(e: TouchEvent): void {
+    if (!this.active || e.touches.length !== 1) return;
+    e.preventDefault();
+    const t = e.touches[0]!;
+    const mm = this.camera.screenToMinimapWorld(this.canvas, t.clientX, t.clientY);
+    if (mm) {
+      this.camera.centerOn(mm.x, mm.y);
+      return;
+    }
+    const w = this.camera.screenToWorld(this.canvas, t.clientX, t.clientY);
+    this.mouseWorldX = w.x;
+    this.mouseWorldY = w.y;
+    const target = this.findTargetAt(w.x, w.y);
+    if (target) {
+      this.emit('attack', { targetId: target.id });
+      this.markers.push({ x: target.x, y: target.y, kind: 'attack', at: performance.now() });
+    } else {
+      this.emit('move', { x: w.x, y: w.y });
+      this.markers.push({ x: w.x, y: w.y, kind: 'move', at: performance.now() });
+    }
+  }
+
+  private mapAbilityKey(k: string): AbilityKey | null {
+    if (this.wasdPan) {
+      if (k === 'z') return 'q';
+      if (k === 'x') return 'w';
+      if (k === 'c') return 'e';
+      if (k === 'v') return 'r';
+      return null;
+    }
+    if (k === 'q' || k === 'w' || k === 'e' || k === 'r') return k;
+    return null;
+  }
+
   private isTypingInInput(): boolean {
     const tag = document.activeElement?.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA';
@@ -262,6 +320,7 @@ export class InputController {
   private onKeyDown(e: KeyboardEvent): void {
     if (!this.active) return;
     const k = e.key.toLowerCase();
+    this.keysHeld.add(k);
 
     if (this.isTypingInInput()) return;
     if (k === 'enter') {
@@ -283,10 +342,11 @@ export class InputController {
     this.mouseWorldX = cursor.x;
     this.mouseWorldY = cursor.y;
 
-    // Ctrl + Q/W/E/R level up
-    if (e.ctrlKey && (k === 'q' || k === 'w' || k === 'e' || k === 'r')) {
+    // Ctrl + ability key level up
+    const abCtrl = this.mapAbilityKey(k);
+    if (e.ctrlKey && abCtrl) {
       e.preventDefault();
-      this.emit('level_up', { ability: k as AbilityKey });
+      this.emit('level_up', { ability: abCtrl });
       return;
     }
 
@@ -303,35 +363,49 @@ export class InputController {
       this.emit('use_item', { itemSlot: 3, x: this.mouseWorldX, y: this.mouseWorldY });
       return;
     }
-    if (k === 's') { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
-    if (k === 'a') { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
+    if (k === 's' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
+    if (k === 'a' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
     if (k === 'g') { this.openPingWheel('key', this.mouseClientX, this.mouseClientY, 'danger'); return; }
     if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; this.pingWheel = null; return; }
 
-    if (k === 'd' || k === 'f') {
+    if ((k === 'd' && !this.wasdPan) || k === 'f' || (this.wasdPan && k === 'q')) {
       const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
-      this.emit(k === 'd' ? 'cast_d' : 'cast_f', { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
+      const isD = (k === 'd' && !this.wasdPan) || (this.wasdPan && k === 'q');
+      this.emit(isD ? 'cast_d' : 'cast_f', { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
       return;
     }
 
-    if (k === 'q' || k === 'w' || k === 'e' || k === 'r') {
+    const ab = this.mapAbilityKey(k);
+    if (ab) {
       this.attackMoveArmed = false;
       if (this.castMode === 'quick') {
         const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
-        this.emit(`cast_${k}` as PlayerCommand['intent'], { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
+        this.emit(`cast_${ab}` as PlayerCommand['intent'], { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
       } else {
-        this.indicatorAbility = k as AbilityKey;
+        this.indicatorAbility = ab;
       }
     }
   }
 
   private onKeyUp(e: KeyboardEvent): void {
-    if (this.isTypingInInput()) return;
     const k = e.key.toLowerCase();
+    this.keysHeld.delete(k);
+    if (this.isTypingInInput()) return;
     if (k === ' ') this.spaceHeld = false;
     if (k === 'tab') this.tabHeld = false;
     if (k === 'g' && this.pingWheel?.active && this.pingWheel.source === 'key') {
       this.commitPingWheel();
+    }
+    // Quick Cast with Indicator: releasing the key fires the ability!
+    const ab = this.mapAbilityKey(k);
+    if (ab && this.castMode === 'quick_indicator' && this.indicatorAbility === ab) {
+      this.indicatorAbility = null;
+      const cursor = this.camera.screenToMinimapWorld(this.canvas, this.mouseClientX, this.mouseClientY)
+        ?? this.camera.screenToWorld(this.canvas, this.mouseClientX, this.mouseClientY);
+      this.mouseWorldX = cursor.x;
+      this.mouseWorldY = cursor.y;
+      const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
+      this.emit(`cast_${ab}` as PlayerCommand['intent'], { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
     }
   }
 
@@ -339,6 +413,7 @@ export class InputController {
     this.canvas.removeEventListener('contextmenu', this.bCtx);
     this.canvas.removeEventListener('mousemove', this.bMove);
     this.canvas.removeEventListener('mousedown', this.bDown);
+    this.canvas.removeEventListener('touchstart', this.bTouch);
     window.removeEventListener('mouseup', this.bUp);
     window.removeEventListener('keydown', this.bKeyDown);
     window.removeEventListener('keyup', this.bKeyUp);

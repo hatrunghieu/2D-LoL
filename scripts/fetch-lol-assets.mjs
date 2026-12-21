@@ -31,6 +31,8 @@ const ITEMS = {
   dorans_blade: 1055,
   dorans_ring: 1056,
   dorans_shield: 1054,
+  jungle_blade: 1102,
+  support_atlas: 3865,
   health_potion: 2003,
   control_ward: 2055,
   // Components
@@ -73,7 +75,8 @@ const ITEMS = {
   sunfire: 3068,
   thornmail: 3075,
   spirit_visage: 3065,
-  warmogs: 3083
+  warmogs: 3083,
+  locket: 3190
 };
 
 async function downloadFile(url, dest, { optional = false } = {}) {

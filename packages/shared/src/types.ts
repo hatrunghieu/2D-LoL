@@ -4,7 +4,17 @@ export type MatchResult = 'ongoing' | 'blue_win' | 'red_win';
 export type StructureKind = 'turret' | 'inhibitor' | 'nexus';
 export type TurretTier = 'outer' | 'inner' | 'inhib_turret' | 'nexus_turret';
 export type MinionKind = 'melee' | 'caster' | 'cannon' | 'super';
-export type CampKind = 'blue_buff' | 'red_buff' | 'wolves' | 'raptors' | 'dragon' | 'baron';
+export type CampKind =
+  | 'blue_buff'
+  | 'red_buff'
+  | 'wolves'
+  | 'raptors'
+  | 'gromp'
+  | 'krugs'
+  | 'scuttler'
+  | 'dragon'
+  | 'herald'
+  | 'baron';
 export type PingKind = 'danger' | 'omw' | 'missing' | 'assist';
 export type AbilityKey = 'q' | 'w' | 'e' | 'r';
 
@@ -26,6 +36,8 @@ export type CommandIntent =
   | 'sell_item'
   | 'undo_shop'
   | 'use_item'
+  | 'take_lantern'
+  | 'surrender'
   | 'ping'
   | 'practice_gold'
   | 'practice_level'
@@ -252,6 +264,22 @@ export interface ChampionEntity {
   threshQHookTargetId: number | null;
   threshQHookTicks: number;
   threshEPassiveCharge: number;
+  // Extended item passives, stats & buffs
+  damageDealtToChamps: number;
+  locketCdTicks: number;
+  spellbladeReady: boolean;
+  spellbladeCdTicks: number;
+  trinityMsTicks: number;
+  krakenCount: number;
+  rfcCharge: number;
+  ddBleedPool: number;
+  ludensCdTicks: number;
+  liandryBurnTicks: number;
+  liandryBurnOwnerId: number | null;
+  bansheeCdTicks: number;
+  grievousTicks: number;
+  sunfireCombatTicks: number;
+  elderBuffTicks: number;
 }
 
 export interface MinionEntity {
@@ -338,6 +366,7 @@ export interface JungleMonsterEntity {
   markedByEzrealWTicks: number;
   markedByLuxPOwnerId: number | null;
   markedByLuxPTicks: number;
+  isElder?: boolean;
 }
 
 export interface WardEntity {
@@ -408,7 +437,8 @@ export interface ZoneEntity {
     | 'yasuo_windwall'
     | 'jinx_trap'
     | 'thresh_lantern'
-    | 'thresh_wall';
+    | 'thresh_wall'
+    | 'scuttler_shrine';
   team: Team;
   ownerId: number;
   x: number;
@@ -465,7 +495,15 @@ export type VfxEventKind =
   | 'jinx_r_boom'
   | 'thresh_e_flay'
   | 'thresh_r_box'
-  | 'plate_break';
+  | 'plate_break'
+  | 'locket_shield'
+  | 'banshee_pop'
+  | 'kraken_proc'
+  | 'ludens_proc'
+  | 'sunfire_pulse'
+  | 'elder_execute'
+  | 'fountain_laser'
+  | 'herald_charge';
 
 export type SimEvent =
   | {
@@ -506,14 +544,14 @@ export type SimEvent =
       multiKill: number;
       bountyGold?: number;
     }
-  | {
-      type: 'objective';
-      tick: number;
-      team: Team;
-      kind: 'turret' | 'inhibitor' | 'dragon' | 'baron';
-      x: number;
-      y: number;
-    }
+    | {
+        type: 'objective';
+        tick: number;
+        team: Team;
+        kind: 'turret' | 'inhibitor' | 'dragon' | 'herald' | 'elder' | 'baron';
+        x: number;
+        y: number;
+      }
   | {
       type: 'cast';
       tick: number;
@@ -652,6 +690,12 @@ export interface ChampionView {
   jinxExcited: boolean;
   threshSouls: number;
   threshQRecast: boolean;
+  damageDealt: number;
+  locketCd: number;
+  bansheeReady: boolean;
+  spellbladeReady: boolean;
+  rfcReady: boolean;
+  elderBuff: boolean;
 }
 
 export interface MinionView {
@@ -696,6 +740,7 @@ export interface MonsterView {
   maxHp: number;
   alive: boolean;
   respawnTick: number;
+  isElder?: boolean;
 }
 
 export interface WardView {
@@ -753,6 +798,9 @@ export interface RiftSnapshot {
   baronRespawnTick?: number;
   blueBaronTicks: number;
   redBaronTicks: number;
+  blueElderTicks?: number;
+  redElderTicks?: number;
+  surrenderVote?: { team: Team; yes: number; needed: number } | null;
   lastSeq: Record<number, number>;
   champions: ChampionView[];
   minions: MinionView[];

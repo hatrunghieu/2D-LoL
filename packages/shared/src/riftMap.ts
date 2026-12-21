@@ -222,15 +222,23 @@ function makeCamp(
 export const JUNGLE_CAMPS: readonly CampDef[] = [
   // Blue-side jungle (Riot API coords mapped & snapped cleanly to walkable clearings)
   makeCamp('blue_sentinel_b', 'blue_buff', 'blue', 3870, 7890, 1350, 55, 18, 38),
+  makeCamp('gromp_b', 'gromp', 'blue', 2110, 8450, 1050, 52, 16, 32),
   makeCamp('wolves_b', 'wolves', 'blue', 3800, 6450, 820, 40, 10, 30),
   makeCamp('raptors_b', 'raptors', 'blue', 7050, 5350, 820, 44, 10, 30),
   makeCamp('red_bramble_b', 'red_buff', 'blue', 7760, 4010, 1350, 58, 18, 38),
+  makeCamp('krugs_b', 'krugs', 'blue', 8400, 2700, 1100, 48, 16, 32),
 
   // Red-side jungle
   makeCamp('blue_sentinel_r', 'blue_buff', 'red', 11030, 7010, 1350, 55, 18, 38),
+  makeCamp('gromp_r', 'gromp', 'red', 12700, 6450, 1050, 52, 16, 32),
   makeCamp('wolves_r', 'wolves', 'red', 11050, 8450, 820, 40, 10, 30),
   makeCamp('raptors_r', 'raptors', 'red', 7850, 9550, 820, 44, 10, 30),
   makeCamp('red_bramble_r', 'red_buff', 'red', 7100, 10890, 1350, 58, 18, 38),
+  makeCamp('krugs_r', 'krugs', 'red', 6400, 12150, 1100, 48, 16, 32),
+
+  // River Scuttlers (grant speed & vision shrine on kill)
+  makeCamp('scuttler_top', 'scuttler', 'neutral', 4400, 9600, 780, 0, 12, 26),
+  makeCamp('scuttler_bot', 'scuttler', 'neutral', 10500, 5170, 780, 0, 12, 26),
 
   // Epic Objectives at EXACT extracted river pit centroids
   { campId: 'dragon', campKind: 'dragon', teamSide: 'neutral', x: DRAGON_PIT.x, y: DRAGON_PIT.y, maxHp: 4200, damage: 105, armor: 28, radius: 52 },
