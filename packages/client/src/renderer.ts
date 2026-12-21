@@ -17,6 +17,7 @@ import {
   TURRET_RANGE,
   WORLD_SIZE,
   type ChampionView,
+  type MinionView,
   type MonsterView,
   type ProjectileView,
   type RiftSnapshot,
@@ -396,26 +397,12 @@ export class RiftRenderer {
         this.drawMonster(ctx, mo, now);
       }
 
-      // 8. Minions (with subtle Baron purple aura)
+      // 8. Distinct Top-Down Minions (Melee shield+sword, Caster hooded mage+orb, Cannon siege carriage, Super juggernaut)
       for (const m of snap.minions) {
         if (!m.alive) continue;
         const p = resolvePos('minion', m.id, m.x, m.y);
-        const col = m.team === 'blue' ? BLUE : RED;
         const hasBaron = m.team === 'blue' ? snap.blueBaronTicks > 0 : snap.redBaronTicks > 0;
-        ctx.save();
-        if (hasBaron) {
-          ctx.strokeStyle = 'rgba(196, 118, 255, 0.72)';
-          ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.arc(p.x, p.y, m.radius + 5, 0, Math.PI * 2); ctx.stroke();
-        }
-        ctx.fillStyle = 'rgba(0,0,0,0.35)';
-        ctx.beginPath(); ctx.arc(p.x + 3, p.y + 4, m.radius, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = m.minionKind === 'super' ? '#ffe066' : col;
-        ctx.strokeStyle = '#0a121a';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(p.x, p.y, m.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        ctx.restore();
-        this.drawBar(ctx, p.x, p.y - m.radius - 7, 30, 4, m.hp, m.maxHp, 0, col);
+        this.drawMinion(ctx, m, p.x, p.y, hasBaron, now);
       }
 
       // 9. Ground click markers
@@ -936,6 +923,19 @@ export class RiftRenderer {
       ctx.fillStyle = '#d8fff0';
       ctx.beginPath(); ctx.moveTo(22, 0); ctx.lineTo(2, -10); ctx.lineTo(6, 0); ctx.lineTo(2, 10); ctx.closePath(); ctx.fill();
       this.vfx.spawnOrbTrail(p.x, p.y, '#2ef5a8', 4.5);
+    } else if (p.kind === 'minion_bolt') {
+      const col = p.team === 'blue' ? '#6be2ff' : '#ff7b5c';
+      const core = p.team === 'blue' ? '#e8fbff' : '#fff0c2';
+      ctx.translate(p.x, p.y);
+      ctx.rotate(ang);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-16, 0); ctx.lineTo(2, 0); ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(0, 0, p.radius + 1, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = core;
+      ctx.beginPath(); ctx.arc(1, 0, p.radius * 0.55, 0, Math.PI * 2); ctx.fill();
     } else {
       const col = p.kind === 'turret_bolt' ? '#ffd06b' : p.team === 'blue' ? '#9fd4ff' : '#ffaca3';
       ctx.shadowColor = col;
@@ -1233,6 +1233,187 @@ export class RiftRenderer {
     this.drawBar(ctx, mo.x, mo.y - mo.radius - 14, mo.campKind === 'baron' || mo.campKind === 'dragon' ? 96 : 56, 7, mo.hp, mo.maxHp, 0, mo.campKind === 'baron' ? '#b86dff' : '#f0a63a');
   }
 
+  private drawMinion(
+    ctx: CanvasRenderingContext2D,
+    m: MinionView,
+    px: number,
+    py: number,
+    hasBaron: boolean,
+    now: number
+  ): void {
+    const isBlue = m.team === 'blue';
+    const col = isBlue ? BLUE : RED;
+    const dark = isBlue ? '#1b4775' : '#732320';
+    const trim = isBlue ? '#b8e4ff' : '#ffd2a6';
+    const r = m.radius;
+    const ang = Math.atan2(m.facingY || (isBlue ? -1 : 1), m.facingX || (isBlue ? 1 : -1));
+
+    ctx.save();
+    ctx.translate(px, py);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    ctx.beginPath(); ctx.arc(3, 4, r + 1, 0, Math.PI * 2); ctx.fill();
+
+    // Baron-buffed purple aura
+    if (hasBaron) {
+      ctx.strokeStyle = 'rgba(196, 118, 255, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, r + 6, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    ctx.rotate(ang);
+
+    if (m.minionKind === 'melee') {
+      // Armored Melee Footman: broad shoulder plate + front curved metal shield + side sword blade
+      // Sword blade extending on right flank
+      ctx.fillStyle = '#dfe9f2';
+      ctx.strokeStyle = '#182430';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(2, r * 0.65);
+      ctx.lineTo(r + 12, r * 0.55);
+      ctx.lineTo(r + 16, r * 0.78);
+      ctx.lineTo(r + 11, r * 1.0);
+      ctx.lineTo(2, r * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Armored torso & pauldrons (rounded square feel)
+      ctx.fillStyle = dark;
+      ctx.strokeStyle = '#091119';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.85, -r * 0.92, r * 1.6, r * 1.84, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      // Helmet dome with center crest
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(-1, 0, r * 0.66, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = trim;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-r * 0.45, 0); ctx.lineTo(r * 0.4, 0); ctx.stroke();
+
+      // Curved metallic Tower Shield held in front
+      ctx.fillStyle = '#c8d6e2';
+      ctx.strokeStyle = '#0d1722';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(r * 0.28, -2, r * 0.88, -0.95, 0.78);
+      ctx.arc(r * 0.08, -2, r * 0.64, 0.78, -0.95, true);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Shield team emblem stripe
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(r * 0.2, -2, r * 0.76, -0.55, 0.42);
+      ctx.stroke();
+    } else if (m.minionKind === 'caster') {
+      // Hooded Ranged Caster Mage: triangular wizard cloak + pointed hood + glowing magic staff orb
+      const pulse = 0.75 + 0.25 * Math.sin(now * 0.012 + m.id);
+      // Wizard robes (distinct pointed diamond/triangle silhouette!)
+      ctx.fillStyle = dark;
+      ctx.strokeStyle = '#091119';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.85, 0);
+      ctx.lineTo(-r * 0.95, -r * 0.98);
+      ctx.lineTo(-r * 0.55, 0);
+      ctx.lineTo(-r * 0.95, r * 0.98);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Pointed wizard hood
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.55, 0);
+      ctx.lineTo(-r * 0.6, -r * 0.58);
+      ctx.lineTo(-r * 0.92, 0);
+      ctx.lineTo(-r * 0.6, r * 0.58);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Arcane staff on right side
+      ctx.strokeStyle = '#c9a66b';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.45, r * 0.65);
+      ctx.lineTo(r + 8, r * 0.55);
+      ctx.stroke();
+
+      // Glowing crystal orb at staff tip
+      const orbCol = isBlue ? '#68eeff' : '#ff8c42';
+      ctx.fillStyle = orbCol;
+      ctx.shadowColor = orbCol;
+      ctx.shadowBlur = 10 * pulse;
+      ctx.beginPath(); ctx.arc(r + 9, r * 0.55, 4.8 * pulse, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(r + 9, r * 0.55, 2.1, 0, Math.PI * 2); ctx.fill();
+    } else if (m.minionKind === 'cannon') {
+      // Wheeled Siege Cannon Carriage
+      // Twin wooden/iron wheels
+      ctx.fillStyle = '#382a1e';
+      ctx.strokeStyle = '#0c1218';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-r * 0.55, -r - 3, r * 1.1, 6);
+      ctx.strokeRect(-r * 0.55, -r - 3, r * 1.1, 6);
+      ctx.fillRect(-r * 0.55, r - 3, r * 1.1, 6);
+      ctx.strokeRect(-r * 0.55, r - 3, r * 1.1, 6);
+
+      // Heavy iron chassis
+      ctx.fillStyle = dark;
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.85, -r * 0.78, r * 1.65, r * 1.56, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Team armor plate
+      ctx.fillStyle = col;
+      ctx.fillRect(-r * 0.55, -r * 0.52, r * 1.0, r * 1.04);
+
+      // Mounted bronze/gold cannon barrel pointing forward
+      ctx.fillStyle = '#d4aa54';
+      ctx.strokeStyle = '#18140d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(0, -5.5, r + 11, 11, 3);
+      ctx.fill();
+      ctx.stroke();
+      // Muzzle ring
+      ctx.fillStyle = '#231e18';
+      ctx.fillRect(r + 7, -6.5, 4, 13);
+    } else {
+      // Super Minion: Golden-Armored Juggernaut with twin war-gauntlets
+      ctx.fillStyle = '#e5b842';
+      ctx.strokeStyle = '#1a1208';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.9, -r * 0.95, r * 1.8, r * 1.9, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      // Team armored core & horned crest
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.65, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.95, -r * 0.75); ctx.lineTo(r + 9, -r * 0.45); ctx.lineTo(r * 0.7, -r * 0.3); ctx.closePath();
+      ctx.moveTo(r * 0.95, r * 0.75); ctx.lineTo(r + 9, r * 0.45); ctx.lineTo(r * 0.7, r * 0.3); ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+    const barW = m.minionKind === 'super' ? 42 : m.minionKind === 'cannon' ? 36 : m.minionKind === 'melee' ? 30 : 24;
+    this.drawBar(ctx, px, py - r - 9, barW, 4, m.hp, m.maxHp, 0, col);
+  }
+
   private drawChampion(
     ctx: CanvasRenderingContext2D,
     c: ChampionView,
@@ -1359,9 +1540,9 @@ export class RiftRenderer {
       ctx.setLineDash([]);
     }
 
-    // Ghosting blue-white speed wind aura
-    if (c.ghosting) {
-      ctx.strokeStyle = 'rgba(126, 224, 255, 0.88)';
+    // Ghosting or Homeguard blue-white speed wind aura
+    if (c.ghosting || c.homeguard) {
+      ctx.strokeStyle = c.homeguard ? 'rgba(245, 224, 128, 0.85)' : 'rgba(126, 224, 255, 0.88)';
       ctx.lineWidth = 4;
       ctx.beginPath(); ctx.arc(0, 0, c.radius + 13, now * 0.012, now * 0.012 + Math.PI * 1.4); ctx.stroke();
     }

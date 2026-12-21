@@ -700,6 +700,7 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   if (me.ignited) buffs.push({ label: 'IGN', cls: 'debuff', tip: 'Ignited: True Damage DoT & -40% healing' });
   if (me.exhausted) buffs.push({ label: 'EXH', cls: 'debuff', tip: 'Exhausted: Slowed & -35% damage dealt' });
   if (me.ghosting) buffs.push({ label: 'GHO', cls: '', tip: 'Ghost: Increased MS & ignores unit collision' });
+  if (me.homeguard) buffs.push({ label: 'HG', cls: 'gold', tip: 'Homeguard: +42% Movement Speed leaving Fountain' });
   const buffSig = buffs.map((b) => b.label).join('|');
   if (buffSig !== lastBuffSig) {
     lastBuffSig = buffSig;
@@ -842,7 +843,7 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   });
 
   $('hud-gold').textContent = `${Math.floor(me.gold)}g`;
-  $('hud-stats').textContent = `AD ${me.stats.ad} · AP ${me.stats.ap} · ARM ${me.stats.armor} · MR ${me.stats.mr}`;
+  $('hud-stats').textContent = `AD ${me.stats.ad} · AP ${me.stats.ap} · ARM ${me.stats.armor} · MR ${me.stats.mr} · MS ${Math.round(me.stats.moveSpeed)}`;
 
   const resp = $('respawn-banner');
   if (!me.alive) {

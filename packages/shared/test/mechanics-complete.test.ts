@@ -5,7 +5,8 @@ import {
   FOUNTAIN_RADIUS,
   getTeamFountain,
   RiftSimulation,
-  TICK_RATE
+  TICK_RATE,
+  WAVE_FIRST_TICK
 } from '../src/index.js';
 
 function makeSim() {
@@ -233,5 +234,59 @@ describe('Complete LoL Mechanics (Items, Jungle, Objectives, Combat, Surrender)'
       if (sim.matchResult !== 'ongoing') break;
     }
     expect(sim.matchResult).toBe('red_win');
+  });
+
+  it('optimizes melee windup grace range, AS-scaled windup, Garen Q AA-reset, Homeguard, and minion facing', () => {
+    const sim = makeSim();
+    const garen = sim.getChampionBySlot(0);
+    const enemy = sim.getChampionBySlot(5);
+    garen.x = 5000;
+    garen.y = 5000;
+    garen.ranks = { q: 1, w: 1, e: 1, r: 0 };
+    enemy.x = 5170; // within Garen 165 + enemy.radius 30 = 195
+    enemy.y = 5000;
+
+    // 1. Melee windup grace: enemy steps 45u further away mid-swing -> attack still lands cleanly!
+    sim.queueCommand({ slot: 0, seq: 1, intent: 'attack', targetId: enemy.id });
+    sim.step();
+    expect(garen.pendingAttack).not.toBeNull();
+    const hpBefore = enemy.hp;
+    enemy.x = 5230; // outside base reach (195) but inside +80u melee grace (275)
+    for (let i = 0; i < 8; i++) sim.step();
+    expect(enemy.hp).toBeLessThan(hpBefore);
+
+    // 2. Garen Q resets auto-attack timer immediately
+    expect(garen.nextAttackReadyTick).toBeGreaterThan(sim.tick);
+    sim.queueCommand({ slot: 0, seq: 2, intent: 'cast_q' });
+    sim.step();
+    expect(garen.nextAttackReadyTick).toBeLessThanOrEqual(sim.tick);
+
+    // 3. High AS shortens melee windup below base spec.attackWindupTicks (6)
+    garen.items = ['berserkers', 'kraken_slayer', 'botrk', null, null, null];
+    sim.refreshChampionStats(garen);
+    enemy.x = 5100;
+    (sim as any).startChampBasic(garen, enemy);
+    expect(garen.pendingAttack!.releaseTick - garen.pendingAttack!.startTick).toBeLessThan(6);
+
+    // 4. Fountain Homeguard activates in Fountain and clears on champion combat
+    const ft = getTeamFountain('blue');
+    garen.x = ft.x;
+    garen.y = ft.y;
+    sim.step();
+    expect(garen.homeguardTicks).toBeGreaterThan(0);
+    expect(sim.getTeamSnapshot('blue').champions.find((c) => c.slot === 0)?.homeguard).toBe(true);
+    (sim as any).applyDamage(enemy.id, 'red', garen, 50, 'physical', false, false, []);
+    expect(garen.homeguardTicks).toBe(0);
+
+    // 5. Minion waves expose distinct melee & caster kinds with facing vectors
+    sim.tick = WAVE_FIRST_TICK;
+    sim.step();
+    sim.step();
+    const snap = sim.getTeamSnapshot('blue');
+    const melee = snap.minions.find((m) => m.team === 'blue' && m.minionKind === 'melee');
+    const caster = snap.minions.find((m) => m.team === 'blue' && m.minionKind === 'caster');
+    expect(melee).toBeDefined();
+    expect(caster).toBeDefined();
+    expect(Math.hypot(melee!.facingX, melee!.facingY)).toBeCloseTo(1, 2);
   });
 });

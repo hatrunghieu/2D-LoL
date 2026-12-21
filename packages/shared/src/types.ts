@@ -280,6 +280,7 @@ export interface ChampionEntity {
   grievousTicks: number;
   sunfireCombatTicks: number;
   elderBuffTicks: number;
+  homeguardTicks: number;
 }
 
 export interface MinionEntity {
@@ -696,6 +697,7 @@ export interface ChampionView {
   spellbladeReady: boolean;
   rfcReady: boolean;
   elderBuff: boolean;
+  homeguard: boolean;
 }
 
 export interface MinionView {
@@ -705,6 +707,8 @@ export interface MinionView {
   team: Team;
   x: number;
   y: number;
+  facingX: number;
+  facingY: number;
   radius: number;
   hp: number;
   maxHp: number;

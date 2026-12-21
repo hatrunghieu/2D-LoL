@@ -227,6 +227,8 @@ export const SUMMONER_SPELLS = {
 };
 
 export const HERO_RADIUS = 30;
+export const MOVE_SPEED_WORLD_SCALE = 1.24;
+export const HOMEGUARD_TICKS = 5 * TICK_RATE; // 5s speed boost leaving fountain
 export const RECONNECT_GRACE_TICKS = 20 * TICK_RATE;
 export const VIEW_HEIGHT = 900;
 export const VIEW_ASPECT = 16 / 9;

@@ -28,9 +28,11 @@ import {
   GOLD_REWARDS,
   HERALD_SPAWN_TICK,
   HERO_RADIUS,
+  HOMEGUARD_TICKS,
   INHIB_RADIUS,
   INHIB_RESPAWN_TICKS,
   LEVEL_XP,
+  MOVE_SPEED_WORLD_SCALE,
   NEXUS_RADIUS,
   oppositeTeam,
   PASSIVE_GOLD_PER_SEC,
@@ -492,7 +494,8 @@ export class RiftSimulation {
         bansheeCdTicks: 0,
         grievousTicks: 0,
         sunfireCombatTicks: 0,
-        elderBuffTicks: 0
+        elderBuffTicks: 0,
+        homeguardTicks: 0
       };
       this.champions.push(champ);
       if (cfg.isBot) {
@@ -785,6 +788,7 @@ export class RiftSimulation {
         if (distSq(ch.x, ch.y, enemyFt.x, enemyFt.y) <= (FOUNTAIN_RADIUS + 80) * (FOUNTAIN_RADIUS + 80)) {
           ch.stasisTicks = 0;
           ch.shield = 0;
+          ch.homeguardTicks = HOMEGUARD_TICKS;
           ch.hp = 0;
           events.push({ type: 'vfx', tick: this.tick, kind: 'fountain_laser', x: enemyFt.x, y: enemyFt.y, toX: ch.x, toY: ch.y, team: oppositeTeam(ch.team) });
           this.handleKill(0, oppositeTeam(ch.team), ch, events);
@@ -917,6 +921,7 @@ export class RiftSimulation {
           ch.hp = ch.maxHp;
           ch.resource = ch.maxResource;
           ch.shield = 0;
+          ch.homeguardTicks = HOMEGUARD_TICKS;
           ch.cc = emptyCC();
           ch.order = 'idle';
           ch.waypoints = [];
@@ -1153,14 +1158,17 @@ export class RiftSimulation {
         if (dz) { dz.x = ch.x; dz.y = ch.y; }
       }
 
-      // Fountain heal
+      // Fountain heal & Homeguard speed boost
       const f = getTeamFountain(ch.team);
       if (distSq(ch.x, ch.y, f.x, f.y) <= FOUNTAIN_RADIUS * FOUNTAIN_RADIUS) {
+        ch.homeguardTicks = HOMEGUARD_TICKS;
         if (this.tick % 10 === 0) {
           const heal = Math.round((ch.maxHp * FOUNTAIN_HEAL_PCT_PER_SEC) / 3);
           ch.hp = Math.min(ch.maxHp, ch.hp + heal);
           if (ch.maxResource > 0) ch.resource = Math.min(ch.maxResource, ch.resource + Math.round(ch.maxResource * 0.06));
         }
+      } else if (ch.homeguardTicks > 0) {
+        ch.homeguardTicks--;
       }
 
       // Recall completion
@@ -1999,6 +2007,7 @@ export class RiftSimulation {
           ch.cc.slowPct = 0;
           ch.garenQBuffTicks = 135;
           ch.garenQMsTicks = 75;
+          ch.nextAttackReadyTick = Math.min(ch.nextAttackReadyTick, this.tick);
         } else if (key === 'w') {
           ch.shield = Math.round(70 + rank * 25 + ch.maxHp * 0.14);
           ch.shieldTicks = 75;
@@ -3113,14 +3122,30 @@ export class RiftSimulation {
       }
 
       const rfcBonus = ch.items.includes('rapid_firecannon') && ch.rfcCharge >= 100 ? 135 : 0;
-      const effectiveAttackRange = spec.attackRange + (ch.champion === 'jinx' && ch.jinxFishbones ? 130 : 0) + rfcBonus;
+      const empoweredMeleeBonus =
+        (ch.champion === 'garen' && ch.garenQBuffTicks > 0) || (ch.champion === 'darius' && ch.dariusWBuffTicks > 0)
+          ? 45
+          : 0;
+      const effectiveAttackRange =
+        spec.attackRange + (ch.champion === 'jinx' && ch.jinxFishbones ? 130 : 0) + rfcBonus + empoweredMeleeBonus;
 
-      // Pending basic attack
+      // Pending basic attack (live facing + generous melee windup grace so moving enemies don't cause unfair whiffs)
       if (ch.pendingAttack) {
+        const pt = this.findUnit(ch.pendingAttack.targetId);
+        if (pt && pt.alive) {
+          const fdx = pt.x - ch.x;
+          const fdy = pt.y - ch.y;
+          const flen = Math.hypot(fdx, fdy);
+          if (flen > 1) {
+            ch.facingX = fdx / flen;
+            ch.facingY = fdy / flen;
+          }
+        }
         if (this.tick >= ch.pendingAttack.releaseTick) {
-          const t = this.findUnit(ch.pendingAttack.targetId);
+          const t = pt;
           if (t && t.alive && (t.kind === 'monster' || t.team !== ch.team) && !(t.kind === 'structure' && t.invulnerable)) {
-            if (dist(ch.x, ch.y, t.x, t.y) <= effectiveAttackRange + t.radius && this.canTarget(ch.team, t)) {
+            const releaseGrace = spec.ranged ? 45 : 80;
+            if (dist(ch.x, ch.y, t.x, t.y) <= effectiveAttackRange + t.radius + releaseGrace && this.canTarget(ch.team, t)) {
               this.releaseChampBasic(ch, t, events);
             }
           }
@@ -3129,10 +3154,11 @@ export class RiftSimulation {
         continue;
       }
 
-      // Move speed with authentic LoL soft caps (415 / 490 upper, 220 lower floor)
+      // Move speed with authentic LoL soft caps (415 / 490 upper, 220 lower floor) + Homeguard + crisp world scale
       const slowMult = ch.cc.slowTicks > 0 && ch.yiRTicks <= 0 ? 1 - ch.cc.slowPct : 1;
       const inScuttler = this.zones.some((z) => z.kind === 'scuttler_shrine' && z.team === ch.team && dist(ch.x, ch.y, z.x, z.y) <= z.radius);
       const msMult =
+        (ch.homeguardTicks > 0 ? 1.42 : 1) *
         (ch.garenQMsTicks > 0 ? 1.35 : 1) *
         (ch.ahriWMsTicks > 0 ? 1.35 : 1) *
         (ch.healMsTicks > 0 ? 1.3 : 1) *
@@ -3142,7 +3168,7 @@ export class RiftSimulation {
         (ch.trinityMsTicks > 0 ? 1.08 : 1) *
         (inScuttler ? 1.28 : 1) *
         slowMult;
-      const stepSpeed = computeEffectiveMoveSpeed(ch.stats.moveSpeed * msMult) / TICK_RATE;
+      const stepSpeed = (computeEffectiveMoveSpeed(ch.stats.moveSpeed * msMult) * MOVE_SPEED_WORLD_SCALE) / TICK_RATE;
       if (ch.items.includes('rapid_firecannon') && ch.rfcCharge < 100 && ch.waypoints.length > 0) {
         ch.rfcCharge = Math.min(100, ch.rfcCharge + 2.4);
       }
@@ -3159,7 +3185,8 @@ export class RiftSimulation {
       }
 
       if (ch.order === 'attack_move') {
-        const target = this.findNearestEnemyForChamp(ch, effectiveAttackRange + 120);
+        const scanPad = spec.ranged ? 120 : 165;
+        const target = this.findNearestEnemyForChamp(ch, effectiveAttackRange + scanPad);
         if (target && dist(ch.x, ch.y, target.x, target.y) <= effectiveAttackRange + target.radius) {
           if (this.tick >= ch.nextAttackReadyTick) {
             this.startChampBasic(ch, target);
@@ -3177,13 +3204,18 @@ export class RiftSimulation {
           continue;
         }
         const reach = effectiveAttackRange + t.radius;
-        if (dist(ch.x, ch.y, t.x, t.y) <= reach) {
+        const dToTarget = dist(ch.x, ch.y, t.x, t.y);
+        if (dToTarget <= reach) {
           ch.waypoints = [];
           if (this.tick >= ch.nextAttackReadyTick) {
             this.startChampBasic(ch, t);
           }
         } else if (ch.cc.rootTicks <= 0) {
-          if (ch.waypoints.length === 0 || distSq(ch.moveGoalX, ch.moveGoalY, t.x, t.y) > 90 * 90) {
+          if (dToTarget <= 280 && !segmentHitsTerrainWall(ch.x, ch.y, t.x, t.y, ch.radius * 0.6)) {
+            ch.moveGoalX = t.x;
+            ch.moveGoalY = t.y;
+            ch.waypoints = [{ x: t.x, y: t.y }];
+          } else if (ch.waypoints.length === 0 || distSq(ch.moveGoalX, ch.moveGoalY, t.x, t.y) > 36 * 36) {
             ch.moveGoalX = t.x;
             ch.moveGoalY = t.y;
             ch.waypoints = findRiftPath(ch.x, ch.y, t.x, t.y);
@@ -3228,10 +3260,13 @@ export class RiftSimulation {
     const len = Math.hypot(dx, dy) || 1;
     ch.facingX = dx / len;
     ch.facingY = dy / len;
+    // Scale attack windup smoothly with Attack Speed (exact spec.attackWindupTicks at base AS)
+    const asRatio = Math.max(1, ch.stats.attackSpeed / Math.max(0.1, spec.baseAs));
+    const windup = Math.max(2, Math.round(spec.attackWindupTicks / Math.pow(asRatio, 0.7)));
     ch.pendingAttack = {
       targetId: target.id,
       startTick: this.tick,
-      releaseTick: this.tick + spec.attackWindupTicks
+      releaseTick: this.tick + windup
     };
   }
 
@@ -3333,6 +3368,19 @@ export class RiftSimulation {
         if (bonus > 0) this.applyDamage(ch.id, ch.team, target, bonus, 'magic', false, false, events);
       }
     } else {
+      // Sticky melee micro-lunge: step slightly closer on melee swing release so melee sticks cleanly to fleeing targets
+      if (target.kind !== 'structure' && ch.cc.rootTicks <= 0) {
+        const mdx = target.x - ch.x;
+        const mdy = target.y - ch.y;
+        const md = Math.hypot(mdx, mdy);
+        const gap = md - (ch.radius + target.radius + 18);
+        if (gap > 2 && md > 1) {
+          const lunge = Math.min(14, gap);
+          const pos = resolveTerrainWallSlide(ch.x + (mdx / md) * lunge, ch.y + (mdy / md) * lunge, ch.radius);
+          ch.x = quantize(pos.x);
+          ch.y = quantize(pos.y);
+        }
+      }
       events.push({ type: 'vfx', tick: this.tick, kind: 'melee_slash', x: ch.x, y: ch.y, dirX: ch.facingX, dirY: ch.facingY, team: ch.team, champion: ch.champion });
       this.applyDamage(ch.id, ch.team, target, dmg, 'physical', false, false, events);
       // Darius W empowered slow strike + Bleed passive
@@ -3430,6 +3478,13 @@ export class RiftSimulation {
 
       if (target) {
         m.targetId = target.id;
+        const tdx = target.x - m.x;
+        const tdy = target.y - m.y;
+        const td = Math.hypot(tdx, tdy);
+        if (td > 1) {
+          m.facingX = tdx / td;
+          m.facingY = tdy / td;
+        }
         if (this.tick >= m.nextAttackReadyTick) {
           m.nextAttackReadyTick = this.tick + 32;
           if (m.minionKind === 'caster' || m.minionKind === 'cannon') {
@@ -3920,11 +3975,13 @@ export class RiftSimulation {
       target.ddBleedPool += stored;
     }
 
-    // Track damage dealt to enemy champions
+    // Track damage dealt to enemy champions & drop Homeguard on combat
     if (srcChamp && target.kind === 'champion' && target.team !== srcChamp.team && dmg > 0) {
       srcChamp.damageDealtToChamps += dmg;
       srcChamp.sunfireCombatTicks = 120;
+      srcChamp.homeguardTicks = 0;
       target.sunfireCombatTicks = 120;
+      target.homeguardTicks = 0;
     }
 
     target.hp = Math.max(0, target.hp - remain);
@@ -4578,7 +4635,8 @@ export class RiftSimulation {
         bansheeReady: c.items.includes('banshees') && c.bansheeCdTicks <= 0,
         spellbladeReady: isAlly && c.spellbladeReady,
         rfcReady: c.items.includes('rapid_firecannon') && c.rfcCharge >= 100,
-        elderBuff: c.elderBuffTicks > 0
+        elderBuff: c.elderBuffTicks > 0,
+        homeguard: c.homeguardTicks > 0
       });
     }
 
@@ -4593,6 +4651,8 @@ export class RiftSimulation {
         team: m.team,
         x: m.x,
         y: m.y,
+        facingX: m.facingX,
+        facingY: m.facingY,
         radius: m.radius,
         hp: m.hp,
         maxHp: m.maxHp,
