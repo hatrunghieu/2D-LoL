@@ -75,7 +75,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     abilities: {
       q: { key: 'q', name: 'Decisive Strike', short: 'Cleanse slows, +35% MS, empowered Silence strike.', range: 160, cooldowns: [8, 8, 8, 8, 8], costs: [0, 0, 0, 0, 0] },
       w: { key: 'w', name: 'Courage', short: 'Shield + 30% damage reduction for 2.5s.', range: 0, cooldowns: [18, 16.5, 15, 13.5, 12], costs: [0, 0, 0, 0, 0] },
-      e: { key: 'e', name: 'Judgment', short: '3s sword spin dealing physical damage + armor shred.', range: 210, cooldowns: [9, 9, 9, 9, 9], costs: [0, 0, 0, 0, 0] },
+      e: { key: 'e', name: 'Judgment', short: 'Spin through units for 3s, dealing damage and shredding armor.', range: 210, cooldowns: [9, 9, 9, 9, 9], costs: [0, 0, 0, 0, 0] },
       r: { key: 'r', name: 'Demacian Justice', short: 'True damage execute scaling with missing HP.', range: 400, cooldowns: [90, 75, 60], costs: [0, 0, 0] }
     }
   },
@@ -109,8 +109,8 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     passiveName: 'Flurry',
     passiveShort: 'After casting, next 2 attacks gain +40% AS & restore 20 Energy.',
     abilities: {
-      q: { key: 'q', name: 'Sonic Wave / Strike', short: 'Skillshot mark; recast Q to dash & deal missing-HP dmg.', range: 850, cooldowns: [9, 8.2, 7.4, 6.6, 5.8], costs: [50, 50, 50, 50, 50] },
-      w: { key: 'w', name: 'Safeguard', short: 'Dash to ally/ward/self for shield + 15% omnivamp.', range: 550, cooldowns: [12, 11.5, 11, 10.5, 10], costs: [50, 50, 50, 50, 50] },
+      q: { key: 'q', name: 'Sonic Wave / Strike', short: 'Mark the first enemy hit. Recast to dash to it and deal missing-HP damage.', range: 850, cooldowns: [9, 8.2, 7.4, 6.6, 5.8], costs: [50, 50, 50, 50, 50] },
+      w: { key: 'w', name: 'Safeguard', short: 'Dash to an allied champion, minion or ward. Grants a shield and 15% omnivamp.', range: 550, cooldowns: [12, 11.5, 11, 10.5, 10], costs: [50, 50, 50, 50, 50] },
       e: { key: 'e', name: 'Tempest', short: 'AoE slam revealing bushes + 35% slow.', range: 275, cooldowns: [9, 9, 9, 9, 9], costs: [50, 50, 50, 50, 50] },
       r: { key: 'r', name: "Dragon's Rage", short: 'Kick enemy back 650u, knocking up enemies hit.', range: 325, cooldowns: [80, 65, 50], costs: [0, 0, 0] }
     }
@@ -147,7 +147,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     abilities: {
       q: { key: 'q', name: 'Orb of Deception', short: 'Boomerang orb: Magic out, True damage returning.', range: 780, cooldowns: [7, 7, 7, 7, 7], costs: [55, 65, 75, 85, 95] },
       w: { key: 'w', name: 'Fox-Fire', short: '+35% MS burst + 3 auto-targeting flame bolts.', range: 520, cooldowns: [8, 7, 6, 5, 4], costs: [30, 30, 30, 30, 30] },
-      e: { key: 'e', name: 'Charm', short: 'Skillshot forcing target to walk toward Ahri.', range: 820, cooldowns: [12, 11.5, 11, 10.5, 10], costs: [60, 60, 60, 60, 60] },
+      e: { key: 'e', name: 'Charm', short: 'Charm the first enemy hit, including minions and monsters.', range: 820, cooldowns: [12, 11.5, 11, 10.5, 10], costs: [60, 60, 60, 60, 60] },
       r: { key: 'r', name: 'Spirit Rush', short: '3 wall-hopping dashes firing 3 homing bolts each.', range: 450, cooldowns: [95, 80, 65], costs: [100, 100, 100] }
     }
   },
@@ -181,8 +181,8 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     passiveName: 'Rising Spell Force',
     passiveShort: 'Landing spells stacks +10% AS (max 5).',
     abilities: {
-      q: { key: 'q', name: 'Mystic Shot', short: 'Fast bolt reducing all CDs by 1.5s on hit.', range: 920, cooldowns: [5.5, 5.2, 4.9, 4.6, 4.3], costs: [28, 31, 34, 37, 40] },
-      w: { key: 'w', name: 'Essence Flux', short: 'Marks champ/epic/turret; next hit detonates + mana.', range: 920, cooldowns: [10, 9.5, 9, 8.5, 8], costs: [50, 50, 50, 50, 50] },
+      q: { key: 'q', name: 'Mystic Shot', short: 'Stops at the first enemy hit and reduces all ability cooldowns by 1.5s.', range: 920, cooldowns: [5.5, 5.2, 4.9, 4.6, 4.3], costs: [28, 31, 34, 37, 40] },
+      w: { key: 'w', name: 'Essence Flux', short: 'Passes through minions and small camps. Marks champions, epic monsters or structures.', range: 920, cooldowns: [10, 9.5, 9, 8.5, 8], costs: [50, 50, 50, 50, 50] },
       e: { key: 'e', name: 'Arcane Shift', short: 'Blink over walls + homing bolt at W/nearest target.', range: 420, cooldowns: [19, 17, 15, 13, 11], costs: [75, 75, 75, 75, 75] },
       r: { key: 'r', name: 'Trueshot Barrage', short: 'Global piercing golden wave dealing magic dmg.', range: 8000, cooldowns: [90, 75, 60], costs: [100, 100, 100] }
     }
@@ -292,7 +292,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
       q: { key: 'q', name: 'Alpha Strike', short: 'Untargetable bounce slash (up to 4 targets). Autos cut CD.', range: 520, cooldowns: [16, 15, 14, 13, 12], costs: [50, 55, 60, 65, 70] },
       w: { key: 'w', name: 'Meditate', short: 'Channel heal + 55% damage reduction.', range: 0, cooldowns: [9, 9, 9, 9, 9], costs: [40, 40, 40, 40, 40] },
       e: { key: 'e', name: 'Wuju Style', short: 'Bonus True Damage on-hit for 5s.', range: 0, cooldowns: [14, 14, 14, 14, 14], costs: [0, 0, 0, 0, 0] },
-      r: { key: 'r', name: 'Highlander', short: 'MS/AS burst + slow immunity. Kills extend & reset CDs!', range: 0, cooldowns: [75, 75, 75], costs: [100, 100, 100] }
+      r: { key: 'r', name: 'Highlander', short: 'Gain speed, slow immunity and ghosting. Kills extend the effect.', range: 0, cooldowns: [75, 75, 75], costs: [100, 100, 100] }
     }
   },
   yasuo: {
@@ -327,7 +327,7 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     abilities: {
       q: { key: 'q', name: 'Steel Tempest', short: 'Thrust line; 3rd Q launches Airborne Tornado!', range: 360, cooldowns: [4, 4, 4, 4, 4], costs: [0, 0, 0, 0, 0] },
       w: { key: 'w', name: 'Wind Wall', short: '3.5s barrier destroying all enemy projectiles.', range: 340, cooldowns: [22, 20, 18, 16, 14], costs: [0, 0, 0, 0, 0] },
-      e: { key: 'e', name: 'Sweeping Blade', short: 'Fast dash through enemy target.', range: 380, cooldowns: [1.2, 1.0, 0.8, 0.6, 0.5], costs: [0, 0, 0, 0, 0] },
+      e: { key: 'e', name: 'Sweeping Blade', short: 'Dash through an enemy. Cast Q during the dash to strike around the landing point.', range: 380, cooldowns: [1.2, 1.0, 0.8, 0.6, 0.5], costs: [0, 0, 0, 0, 0] },
       r: { key: 'r', name: 'Last Breath', short: 'Blink to Airborne enemy, suspend & gain +35% Armor Pen.', range: 950, cooldowns: [70, 50, 30], costs: [0, 0, 0] }
     }
   },
@@ -359,10 +359,10 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     attackWindupTicks: 5,
     boltSpeed: 1380,
     passiveName: 'Get Excited!',
-    passiveShort: 'Huge MS & uncapped AS burst on champ/turret/epic takedown.',
+    passiveShort: 'Champion, turret or epic takedowns grant ghosting and a burst of movement and attack speed.',
     abilities: {
       q: { key: 'q', name: 'Switcheroo!', short: 'Toggle Pow-Pow (AS) vs Fishbones (+range AoE rockets).', range: 0, cooldowns: [0.9, 0.9, 0.9, 0.9, 0.9], costs: [0, 0, 0, 0, 0] },
-      w: { key: 'w', name: 'Zap!', short: 'Fast shock beam dealing physical dmg + 45% slow.', range: 980, cooldowns: [8, 7, 6, 5, 4], costs: [40, 45, 50, 55, 60] },
+      w: { key: 'w', name: 'Zap!', short: 'Hits the first enemy for physical damage and a 45% slow.', range: 980, cooldowns: [8, 7, 6, 5, 4], costs: [40, 45, 50, 55, 60] },
       e: { key: 'e', name: 'Flame Chompers!', short: 'Toss 3 arming traps that root enemies.', range: 680, cooldowns: [18, 16, 14, 12, 10], costs: [70, 70, 70, 70, 70] },
       r: { key: 'r', name: 'Super Mega Death Rocket!', short: 'Global rocket exploding on first champ (missing-HP AoE).', range: 8000, cooldowns: [75, 60, 45], costs: [100, 100, 100] }
     }
@@ -397,8 +397,8 @@ export const CHAMPION_SPECS: Readonly<Record<ChampionId, ChampionSpec>> = {
     passiveName: 'Damnation',
     passiveShort: 'Collect fallen Souls for permanent +1.5 Armor & +1.5 AP each.',
     abilities: {
-      q: { key: 'q', name: 'Death Sentence', short: 'Hook stuns & tugs target; recast Q2 to dash to them!', range: 880, cooldowns: [14, 13, 12, 11, 10], costs: [60, 60, 60, 60, 60] },
-      w: { key: 'w', name: 'Dark Passage', short: 'Lantern shields allies & pulls them to Thresh.', range: 720, cooldowns: [16, 15, 14, 13, 12], costs: [50, 55, 60, 65, 70] },
+      q: { key: 'q', name: 'Death Sentence', short: 'Stun the first enemy hit. Recast to dash to the hooked target.', range: 880, cooldowns: [14, 13, 12, 11, 10], costs: [60, 60, 60, 60, 60] },
+      w: { key: 'w', name: 'Dark Passage', short: 'Shield allies. Take the lantern to dash to Thresh.', range: 720, cooldowns: [16, 15, 14, 13, 12], costs: [50, 55, 60, 65, 70] },
       e: { key: 'e', name: 'Flay', short: 'Directional sweep pushing enemies + slow.', range: 360, cooldowns: [11, 10.5, 10, 9.5, 9], costs: [60, 65, 70, 75, 80] },
       r: { key: 'r', name: 'The Box', short: 'Summon 5 spectral walls dealing dmg + 90% slow.', range: 340, cooldowns: [90, 75, 60], costs: [100, 100, 100] }
     }

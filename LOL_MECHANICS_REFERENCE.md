@@ -315,6 +315,28 @@ flowchart TD
 
 ---
 
+### 9.3. Va chạm và di chuyển trong bản 2D
+
+Mỗi nhịp mô phỏng, game xét toàn bộ đoạn đường đạn đi được và sắp xếp theo thời điểm chạm mép vùng va chạm. Nếu hai mục tiêu bị chạm cùng lúc, mục tiêu có ID nhỏ hơn được xét trước. Tướng đang trong trạng thái ngưng đọng hoặc không thể bị chọn làm mục tiêu không cản đạn.
+
+| Kỹ năng | Quy tắc va chạm |
+| --- | --- |
+| Lee Sin Q1, Ahri E, Ezreal Q, Jinx W, Thresh Q | Dừng ở tướng địch, lính địch hoặc quái đầu tiên. |
+| Lux Q | Trói tối đa hai mục tiêu theo thứ tự chạm. |
+| Ahri Q, Ezreal R, Yasuo Q3 | Xuyên tướng, lính và quái. Ahri Q có thể trúng lại một lần trên đường về. |
+| Ezreal W | Xuyên lính và quái thường. Dừng ở tướng địch, mục tiêu lớn hoặc công trình địch có thể bị tấn công. |
+| Jinx R | Chỉ nổ khi chạm tướng địch. Vụ nổ cũng gây sát thương lên lính địch và quái trong vùng. |
+| Lux W | Tạo khiên cho tướng đồng minh trên cả hai lượt bay. |
+| Tường Gió | Chặn đạn đối phương, kể cả đạn tự tìm mục tiêu và đạn đang bay về. Đạn trụ và tia Lux R đi xuyên qua. |
+
+**Đi bộ và Ghosting.** Tướng, lính và quái tìm hướng đi vòng khi gặp đơn vị chắn đường. Ghost, Garen E, Master Yi R và nội tại Jinx cho phép tướng đi xuyên đơn vị. Tường địa hình vẫn cản đường và kỹ năng vẫn có thể trúng tướng.
+
+**Lướt.** Ahri R, Yasuo E, Lee Sin Q2/W, Thresh Q2 và lồng đèn di chuyển qua nhiều nhịp. Hất tung và mê hoặc có thể ngắt lướt chủ động. Yasuo dùng Q trong lúc lướt sẽ đánh vòng tròn tại điểm đáp. Lệnh di chuyển mới được tính lại từ điểm đáp.
+
+**Dịch chuyển tức thời.** Flash, Ezreal E và Yasuo R đổi vị trí trong một nhịp. Trói chân chặn việc bắt đầu lướt hoặc dịch chuyển. Lee Sin vẫn có thể tự tạo khiên bằng W khi bị trói.
+
+Xem [quy tắc va chạm](packages/shared/src/collision.ts) và [các tình huống kiểm thử](packages/shared/test/collision.test.ts).
+
 ## 10. Đối chiếu với Codebase `2D-LoL` & Lộ trình Mở rộng
 
 | Cơ chế LoL | File tham chiếu trong repo | Trạng thái hiện tại |

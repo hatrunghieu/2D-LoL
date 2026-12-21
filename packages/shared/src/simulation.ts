@@ -78,7 +78,6 @@ import {
   clamp,
   dist,
   distSq,
-  segmentsIntersect,
   segmentVsCircle
 } from './geometry.js';
 import { computePurchasePlan, ITEM_BY_ID } from './items.js';
@@ -98,6 +97,7 @@ import {
 import { SeededRng } from './rng.js';
 import type {
   AbilityKey,
+  ActiveDash,
   CCState,
   ChampionEntity,
   ChampionView,
@@ -126,6 +126,7 @@ import type {
   ZoneEntity,
   ZoneView
 } from './types.js';
+import { blocksMovement, canBeHit, isGhosted, projectileImpacts, walkStep, windWallContact, type Body } from './collision.js';
 import { RiftBotAI } from './botAI.js';
 
 type AnyUnit = ChampionEntity | MinionEntity | StructureEntity | JungleMonsterEntity;
@@ -204,6 +205,7 @@ export class RiftSimulation {
   public readonly rng: SeededRng;
   public matchResult: MatchResult = 'ongoing';
 
+  private bodies: Body[] = [];
   public champions: ChampionEntity[] = [];
   public minions: MinionEntity[] = [];
   public structures: StructureEntity[] = [];
@@ -471,7 +473,6 @@ export class RiftSimulation {
         yasuoQStackTicks: 0,
         yasuoRPenTicks: 0,
         yasuoECooldowns: {},
-        yasuoEDashingTicks: 0,
         jinxFishbones: false,
         jinxMinigunStacks: 0,
         jinxMinigunTicks: 0,
@@ -877,6 +878,7 @@ export class RiftSimulation {
     }
 
     // 3. Move & act
+    this.bodies = [...this.champions, ...this.minions, ...this.monsters];
     this.updateChampions(events);
     this.separateChampions();
     this.updateMinions(events);
@@ -1134,7 +1136,6 @@ export class RiftSimulation {
         ch.yasuoRPenTicks--;
         if (ch.yasuoRPenTicks === 0) this.refreshChampionStats(ch);
       }
-      if (ch.yasuoEDashingTicks > 0) ch.yasuoEDashingTicks--;
       if (ch.jinxMinigunTicks > 0) {
         ch.jinxMinigunTicks--;
         if (ch.jinxMinigunTicks === 0) {
@@ -1361,7 +1362,7 @@ export class RiftSimulation {
         });
         const owner = this.champions.find((c) => c.id === b.ownerId);
         const test = (u: AnyUnit) => {
-          if (!u.alive || (u.kind !== 'monster' && u.team === b.team) || u.kind === 'structure') return;
+          if (!canBeHit(u) || (u.kind !== 'monster' && u.team === b.team) || u.kind === 'structure') return;
           if (circleVsObb(u.x, u.y, u.radius, b.ox, b.oy, b.dirX, b.dirY, b.length, b.halfWidth)) {
             this.applyDamage(b.ownerId, b.team, u, b.damage, 'magic', true, false, events);
             // Lux R detonates & re-applies Illumination
@@ -1446,7 +1447,7 @@ export class RiftSimulation {
     }
 
     if (cmd.intent === 'take_lantern') {
-      if (!ch.alive || ch.stasisTicks > 0 || ch.cc.stunTicks > 0 || ch.cc.rootTicks > 0) return;
+      if (!this.canTakeLantern(ch)) return;
       const lantern = this.zones.find(
         (z) => z.kind === 'thresh_lantern' && z.team === ch.team && z.ownerId !== ch.id && dist(ch.x, ch.y, z.x, z.y) <= 320
       );
@@ -1454,14 +1455,8 @@ export class RiftSimulation {
       const owner = this.champions.find((c) => c.id === lantern.ownerId && c.alive);
       if (!owner) return;
       this.grantShield(ch, lantern.damage ?? 100, 90);
-      const safe = resolveWallBlink(ch.x, ch.y, owner.x, owner.y, ch.radius);
-      const ox = ch.x;
-      const oy = ch.y;
-      ch.x = quantize(safe.x);
-      ch.y = quantize(safe.y);
-      ch.waypoints = [];
+      this.pullToLanternOwner(ch, owner, events);
       this.zones = this.zones.filter((z) => z.id !== lantern.id);
-      events.push({ type: 'vfx', tick: this.tick, kind: 'lee_w_dash', x: ox, y: oy, toX: safe.x, toY: safe.y, team: ch.team });
       return;
     }
 
@@ -1503,7 +1498,7 @@ export class RiftSimulation {
     const silenced = ch.cc.silenceTicks > 0;
 
     if (cmd.intent === 'recall') {
-      if (stunned) return;
+      if (stunned || ch.activeDash) return;
       ch.order = 'idle';
       ch.waypoints = [];
       ch.pendingAttack = null;
@@ -1552,7 +1547,7 @@ export class RiftSimulation {
       ch.moveGoalX = gx;
       ch.moveGoalY = gy;
       ch.pendingAttack = null;
-      ch.waypoints = findRiftPath(ch.x, ch.y, gx, gy);
+      ch.waypoints = ch.activeDash ? [] : findRiftPath(ch.x, ch.y, gx, gy);
       return;
     }
 
@@ -1798,7 +1793,7 @@ export class RiftSimulation {
   ): void {
     const spec = SUMMONER_SPELLS[spell];
     if (spell === 'flash') {
-      if (ch.cc.rootTicks > 0) return;
+      if (ch.cc.rootTicks > 0 || ch.activeDash) return;
       const tx = cmd.x ?? ch.x + ch.facingX * spec.range;
       const ty = cmd.y ?? ch.y + ch.facingY * spec.range;
       const dx = tx - ch.x;
@@ -1808,9 +1803,9 @@ export class RiftSimulation {
       const oldX = ch.x;
       const oldY = ch.y;
       const dest = resolveWallBlink(ch.x, ch.y, ch.x + (dx / len) * d, ch.y + (dy / len) * d, ch.radius);
+      this.stopOrders(ch);
       ch.x = dest.x;
       ch.y = dest.y;
-      ch.waypoints = [];
       ch.cd[cdKey] = spec.cooldownTicks;
       events.push({ type: 'vfx', tick: this.tick, kind: 'flash_blink', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
       events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'flash', x: dest.x, y: dest.y });
@@ -1897,11 +1892,25 @@ export class RiftSimulation {
     ch: ChampionEntity,
     key: AbilityKey,
     cmd: ScheduledCommand,
-    events: SimEvent[]
+    events: SimEvent[],
+    atDashEnd = false
   ): void {
     const spec = CHAMPION_SPECS[ch.champion];
     const rank = ch.ranks[key];
     if (rank <= 0) return;
+
+    const mobility =
+      (ch.champion === 'ahri' && key === 'r') ||
+      (ch.champion === 'ezreal' && key === 'e') ||
+      (ch.champion === 'yasuo' && (key === 'e' || key === 'r')) ||
+      (ch.champion === 'master_yi' && key === 'q') ||
+      (ch.champion === 'lee_sin' && key === 'q' && ch.leeQMarkTicks > 0) ||
+      (ch.champion === 'thresh' && key === 'q' && ch.threshQHookTicks > 0);
+    if (mobility && (ch.cc.rootTicks > 0 || ch.activeDash)) return;
+    if (key === 'q' && ch.activeDash?.effect?.kind === 'yasuo_e' && ch.cd.q === 0) {
+      ch.activeDash.effect.queuedQ = cmd;
+      return;
+    }
 
     // Spellblade proc setup (Sheen / Trinity Force / Essence Reaver)
     if (
@@ -1914,29 +1923,14 @@ export class RiftSimulation {
     // Special zero-cost recasts!
     if (ch.champion === 'lee_sin' && key === 'q' && ch.leeQMarkTargetId !== null && ch.leeQMarkTicks > 0) {
       const t = this.findUnit(ch.leeQMarkTargetId);
-      if (t && t.alive && dist(ch.x, ch.y, t.x, t.y) <= 1050 && ch.cc.rootTicks <= 0) {
+      if (t && canBeHit(t) && dist(ch.x, ch.y, t.x, t.y) <= 1050) {
         ch.leeQMarkTargetId = null;
         ch.leeQMarkTicks = 0;
         ch.leeFlurryStacks = 2;
         this.refreshChampionStats(ch);
-        const dx = t.x - ch.x;
-        const dy = t.y - ch.y;
-        const d = Math.hypot(dx, dy) || 1;
-        ch.activeDash = {
-          targetX: t.x,
-          targetY: t.y,
-          dirX: dx / d,
-          dirY: dy / d,
-          speedPerTick: 1650 / TICK_RATE,
-          ticksLeft: Math.max(1, Math.ceil(d / (1650 / TICK_RATE))),
-          passesWalls: true,
-          followTargetId: t.id,
-          damageOnArrive: {
-            targetId: t.id,
-            raw: 50 + rank * 28 + ch.stats.ad * 0.9 + (t.maxHp - t.hp) * 0.08,
-            type: 'physical'
-          }
-        };
+        this.startDash(ch, t.x, t.y, 1650, t.id, {
+          kind: 'lee_q', raw: 50 + rank * 28 + ch.stats.ad * 0.9 + (t.maxHp - t.hp) * 0.08
+        });
         events.push({ type: 'vfx', tick: this.tick, kind: 'lee_q2_dash', x: ch.x, y: ch.y, toX: t.x, toY: t.y, team: ch.team });
         events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'q', x: t.x, y: t.y });
       }
@@ -1944,7 +1938,6 @@ export class RiftSimulation {
     }
 
     if (ch.champion === 'ahri' && key === 'r' && ch.ahriRCharges > 0 && ch.ahriRWindowTicks > 0) {
-      if (ch.cc.rootTicks > 0) return;
       this.performAhriRDash(ch, cmd.x, cmd.y, events);
       return;
     }
@@ -1963,22 +1956,10 @@ export class RiftSimulation {
     // Thresh Q2 recast: dash through walls to hooked enemy!
     if (ch.champion === 'thresh' && key === 'q' && ch.threshQHookTargetId !== null && ch.threshQHookTicks > 0) {
       const t = this.findUnit(ch.threshQHookTargetId);
-      if (t && t.alive && ch.cc.rootTicks <= 0) {
+      if (t && canBeHit(t)) {
         ch.threshQHookTargetId = null;
         ch.threshQHookTicks = 0;
-        const dx = t.x - ch.x;
-        const dy = t.y - ch.y;
-        const d = Math.hypot(dx, dy) || 1;
-        ch.activeDash = {
-          targetX: t.x,
-          targetY: t.y,
-          dirX: dx / d,
-          dirY: dy / d,
-          speedPerTick: 1450 / TICK_RATE,
-          ticksLeft: Math.max(1, Math.ceil(d / (1450 / TICK_RATE))),
-          passesWalls: true,
-          followTargetId: t.id
-        };
+        this.startDash(ch, t.x, t.y, 1450, t.id);
         events.push({ type: 'vfx', tick: this.tick, kind: 'lee_q2_dash', x: ch.x, y: ch.y, toX: t.x, toY: t.y, team: ch.team });
       }
       return;
@@ -2072,32 +2053,25 @@ export class RiftSimulation {
           // Safeguard: dash to nearest ally/ward toward cursor (or self-shield)
           const tx = cmd.x ?? ch.x;
           const ty = cmd.y ?? ch.y;
-          let destX = ch.x;
-          let destY = ch.y;
-          for (const ally of this.champions) {
-            if (ally.id !== ch.id && ally.alive && ally.team === ch.team && dist(ally.x, ally.y, tx, ty) <= 130 && dist(ch.x, ch.y, ally.x, ally.y) <= 560) {
-              destX = ally.x;
-              destY = ally.y;
-              ally.shield = Math.round(80 + rank * 35 + ch.stats.ap * 0.5);
-              ally.shieldTicks = 90;
-              break;
+          let best = 130;
+          let anchor: ChampionEntity | MinionEntity | WardEntity | undefined;
+          if (!ch.activeDash && ch.cc.rootTicks <= 0) {
+            for (const unit of [...this.champions, ...this.minions, ...this.wards]) {
+              if (!unit.alive || unit.team !== ch.team || unit.id === ch.id || (unit.kind === 'champion' && !canBeHit(unit))) continue;
+              if (dist(ch.x, ch.y, unit.x, unit.y) > spec.abilities.w.range) continue;
+              const gap = dist(unit.x, unit.y, tx, ty);
+              if (gap <= best) {
+                best = gap;
+                anchor = unit;
+              }
             }
           }
-          for (const w of this.wards) {
-            if (w.alive && w.team === ch.team && dist(w.x, w.y, tx, ty) <= 130 && dist(ch.x, ch.y, w.x, w.y) <= 560) {
-              destX = w.x;
-              destY = w.y;
-              break;
+          if (anchor) {
+            if (anchor.kind === 'champion') {
+              this.grantShield(anchor, Math.round(80 + rank * 35 + ch.stats.ap * 0.5), 90);
             }
-          }
-          if ((destX !== ch.x || destY !== ch.y) && ch.cc.rootTicks <= 0) {
-            const oldX = ch.x;
-            const oldY = ch.y;
-            const safe = resolveWallBlink(ch.x, ch.y, destX, destY, ch.radius);
-            ch.x = safe.x;
-            ch.y = safe.y;
-            ch.waypoints = [];
-            events.push({ type: 'vfx', tick: this.tick, kind: 'lee_w_dash', x: oldX, y: oldY, toX: safe.x, toY: safe.y, team: ch.team });
+            this.startDash(ch, anchor.x, anchor.y, 1550, anchor.kind === 'ward' ? undefined : anchor.id);
+            events.push({ type: 'vfx', tick: this.tick, kind: 'lee_w_dash', x: ch.x, y: ch.y, toX: anchor.x, toY: anchor.y, team: ch.team });
           }
           ch.shield = Math.round(80 + rank * 35 + ch.stats.ap * 0.5);
           ch.shieldTicks = 90;
@@ -2128,22 +2102,14 @@ export class RiftSimulation {
           const ux = kd > 1e-2 ? kx / kd : ch.facingX;
           const uy = kd > 1e-2 ? ky / kd : ch.facingY;
           const raw = 175 * rank + ch.stats.ad * 1.4;
-          const kick = resolveWallDash(target.x, target.y, target.x + ux * 650, target.y + uy * 650, target.radius);
-          const kickDist = Math.hypot(kick.dest.x - target.x, kick.dest.y - target.y);
           events.push({ type: 'vfx', tick: this.tick, kind: 'lee_r_kick', x: target.x, y: target.y, dirX: ux, dirY: uy, team: ch.team });
           this.applyDamage(ch.id, ch.team, target, raw, 'physical', true, false, events);
-          target.cc.airborneTicks = 26;
-          target.activeDash = {
-            targetX: kick.dest.x,
-            targetY: kick.dest.y,
-            dirX: kickDist > 1 ? (kick.dest.x - target.x) / kickDist : ux,
-            dirY: kickDist > 1 ? (kick.dest.y - target.y) / kickDist : uy,
-            speedPerTick: 1200 / TICK_RATE,
-            ticksLeft: Math.max(1, Math.ceil(kickDist / (1200 / TICK_RATE))),
-            passThroughDamage: true,
-            passesWalls: kick.crossedWall,
-            hitIds: [target.id]
-          };
+          if (canBeHit(target)) {
+            target.cc.airborneTicks = 26;
+            this.startDash(target, target.x + ux * 650, target.y + uy * 650, 1200, undefined, {
+              kind: 'lee_r', sourceId: ch.id, hitIds: []
+            });
+          }
         }
         break;
       }
@@ -2255,17 +2221,12 @@ export class RiftSimulation {
             alive: true
           });
         } else if (key === 'e') {
-          if (ch.cc.rootTicks > 0) {
-            ch.cd.e = 0;
-            ch.resource += cost;
-            return;
-          }
           const oldX = ch.x;
           const oldY = ch.y;
           const dest = resolveWallBlink(ch.x, ch.y, ch.x + dx * 420, ch.y + dy * 420, ch.radius);
           ch.x = dest.x;
           ch.y = dest.y;
-          ch.waypoints = [];
+          this.stopOrders(ch);
           events.push({ type: 'vfx', tick: this.tick, kind: 'ezreal_e_blink', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
           // Fire homing bolt prioritizing W-marked target
           let boltTarget: AnyUnit | null = null;
@@ -2440,9 +2401,8 @@ export class RiftSimulation {
             const d = Math.hypot(vx, vy);
             if (d > 380 + u.radius || d < 1) return;
             if ((vx * dx + vy * dy) / d >= 0.62) {
-              const safe = resolveWallBlink(u.x, u.y, ch.x + dx * 85, ch.y + dy * 85, u.kind === 'champion' ? u.radius : 18);
-              u.x = quantize(safe.x);
-              u.y = quantize(safe.y);
+              if (!canBeHit(u)) return;
+              this.displace(u, ch.x + dx * 85, ch.y + dy * 85);
               if (u.kind === 'champion') u.cc.airborneTicks = Math.max(u.cc.airborneTicks, 14);
               this.applyTimedCC(u, 'slow', 35, { slowPct: 0.4 });
             }
@@ -2475,7 +2435,7 @@ export class RiftSimulation {
       case 'master_yi': {
         if (key === 'q') {
           const primary = cmd.targetId ? this.findUnit(cmd.targetId) : this.findNearestEnemyForChamp(ch, 540);
-          if (!primary || !primary.alive || (primary.kind !== 'monster' && primary.team === ch.team) || primary.kind === 'structure' || dist(ch.x, ch.y, primary.x, primary.y) > 560) {
+          if (!primary || !this.canTarget(ch.team, primary) || (primary.kind !== 'monster' && primary.team === ch.team) || primary.kind === 'structure' || dist(ch.x, ch.y, primary.x, primary.y) > 560) {
             ch.cd.q = 0;
             ch.resource += cost;
             return;
@@ -2496,6 +2456,7 @@ export class RiftSimulation {
             events.push({ type: 'vfx', tick: this.tick, kind: 'yi_q_alpha', x: ch.x, y: ch.y, toX: t.x, toY: t.y, team: ch.team });
             this.applyDamage(ch.id, ch.team, t, qDmg, 'physical', true, false, events);
           }
+          this.stopOrders(ch);
           if (primary.alive) {
             const safe = resolveWallBlink(ch.x, ch.y, primary.x - dx * 55, primary.y - dy * 55, ch.radius);
             ch.x = quantize(safe.x);
@@ -2521,7 +2482,7 @@ export class RiftSimulation {
 
       case 'yasuo': {
         if (key === 'q') {
-          const isEQ = ch.yasuoEDashingTicks > 0;
+          const isEQ = atDashEnd;
           const qDmg = 20 + rank * 25 + ch.stats.ad * 1.05;
           if (ch.yasuoQStacks >= 2) {
             // Q3 Tornado!
@@ -2610,9 +2571,8 @@ export class RiftSimulation {
             expiresTick: this.tick + 105 // 3.5s
           });
         } else if (key === 'e') {
-          if (ch.cc.rootTicks > 0) { ch.cd.e = 0; return; }
           const target = cmd.targetId ? this.findUnit(cmd.targetId) : this.findNearestEnemyForChamp(ch, 400);
-          if (!target || !target.alive || target.kind === 'structure' || (target.kind !== 'monster' && target.team === ch.team) || dist(ch.x, ch.y, target.x, target.y) > 420) {
+          if (!target || !this.canTarget(ch.team, target) || target.kind === 'structure' || (target.kind !== 'monster' && target.team === ch.team) || dist(ch.x, ch.y, target.x, target.y) > 420) {
             ch.cd.e = 0;
             return;
           }
@@ -2621,7 +2581,6 @@ export class RiftSimulation {
             return;
           }
           ch.yasuoECooldowns[target.id] = this.tick + 180;
-          ch.yasuoEDashingTicks = 18;
           const vx = target.x - ch.x;
           const vy = target.y - ch.y;
           const d = Math.hypot(vx, vy) || 1;
@@ -2629,21 +2588,20 @@ export class RiftSimulation {
           const uy = vy / d;
           const oldX = ch.x;
           const oldY = ch.y;
-          const dest = resolveWallBlink(ch.x, ch.y, ch.x + ux * 360, ch.y + uy * 360, ch.radius);
-          ch.x = quantize(dest.x);
-          ch.y = quantize(dest.y);
-          ch.waypoints = [];
-          this.applyDamage(ch.id, ch.team, target, 60 + rank * 15 + ch.stats.ap * 0.5 + ch.stats.ad * 0.2, 'magic', true, false, events);
+          const travel = Math.max(360, d + 65);
+          const dest = this.startDash(ch, ch.x + ux * travel, ch.y + uy * travel, 1250, undefined, {
+            kind: 'yasuo_e', targetId: target.id, raw: 60 + rank * 15 + ch.stats.ap * 0.5 + ch.stats.ad * 0.2, hit: false
+          });
           events.push({ type: 'vfx', tick: this.tick, kind: 'lee_q2_dash', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
         } else if (key === 'r') {
           const airborneTarget = this.champions
-            .filter((e) => e.alive && e.team !== ch.team && e.cc.airborneTicks > 0 && dist(ch.x, ch.y, e.x, e.y) <= 950)
+            .filter((e) => this.canTarget(ch.team, e) && e.team !== ch.team && e.cc.airborneTicks > 0 && dist(ch.x, ch.y, e.x, e.y) <= 950)
             .sort((a, b) => dist(ch.x, ch.y, a.x, a.y) - dist(ch.x, ch.y, b.x, b.y))[0];
           if (!airborneTarget) { ch.cd.r = 0; return; }
           const dest = resolveWallBlink(ch.x, ch.y, airborneTarget.x - 50, airborneTarget.y, ch.radius);
           ch.x = quantize(dest.x);
           ch.y = quantize(dest.y);
-          ch.waypoints = [];
+          this.stopOrders(ch);
           ch.yasuoFlow = 100;
           ch.shield = Math.max(ch.shield, Math.round(120 + ch.level * 22));
           ch.shieldTicks = 60;
@@ -2778,9 +2736,8 @@ export class RiftSimulation {
             if (!u.alive || u.kind === 'structure' || (u.kind !== 'monster' && u.team === ch.team)) return;
             if (circleVsObb(u.x, u.y, u.radius, ch.x - dx * 120, ch.y - dy * 120, dx, dy, 380, 90)) {
               this.applyDamage(ch.id, ch.team, u, dmg, 'magic', true, false, events);
-              const safe = resolveWallBlink(u.x, u.y, u.x + dx * 130, u.y + dy * 130, u.kind === 'champion' ? u.radius : 18);
-              u.x = quantize(safe.x);
-              u.y = quantize(safe.y);
+              if (!canBeHit(u)) return;
+              this.displace(u, u.x + dx * 130, u.y + dy * 130);
               this.applyTimedCC(u, 'slow', 45, { slowPct: 0.35 });
             }
           };
@@ -2889,12 +2846,8 @@ export class RiftSimulation {
               ally.shieldTicks = 90;
             }
             // Pull wounded ally toward Thresh when stepping onto the lantern!
-            if (owner && ally.hp / ally.maxHp < 0.7 && dist(ally.x, ally.y, owner.x, owner.y) > 180) {
-              const safe = resolveWallBlink(ally.x, ally.y, owner.x, owner.y, ally.radius);
-              ally.x = quantize(safe.x);
-              ally.y = quantize(safe.y);
-              ally.waypoints = [];
-              events.push({ type: 'vfx', tick: this.tick, kind: 'lee_w_dash', x: z.x, y: z.y, toX: safe.x, toY: safe.y, team: ally.team });
+            if (owner && this.canTakeLantern(ally) && ally.hp / ally.maxHp < 0.7 && dist(ally.x, ally.y, owner.x, owner.y) > 180) {
+              this.pullToLanternOwner(ally, owner, events);
               toRemove.add(z.id);
               break;
             }
@@ -2909,19 +2862,19 @@ export class RiftSimulation {
     const { dx, dy } = this.getAimDir(ch, tx, ty);
     const oldX = ch.x;
     const oldY = ch.y;
-    const dest = resolveWallBlink(ch.x, ch.y, ch.x + dx * 450, ch.y + dy * 450, ch.radius);
-    ch.x = dest.x;
-    ch.y = dest.y;
-    ch.waypoints = [];
+    const dest = this.startDash(ch, ch.x + dx * 450, ch.y + dy * 450, 1500, undefined, { kind: 'ahri_r' });
     ch.ahriRCharges--;
     events.push({ type: 'vfx', tick: this.tick, kind: 'ahri_r_dash', x: oldX, y: oldY, toX: dest.x, toY: dest.y, team: ch.team });
+    events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'r', x: ch.x, y: ch.y });
+  }
+
+  private fireAhriBolts(ch: ChampionEntity): void {
     const rank = Math.max(1, ch.ranks.r);
     const targets = this.findFoxFireTargets(ch, 580, 3);
     const dmg = 50 + rank * 30 + ch.stats.ap * 0.35;
     for (const t of targets) {
       this.spawnHoming(ch.id, ch.team, ch.x, ch.y, t.id, 1380 / TICK_RATE, 13, dmg, 'magic', true);
     }
-    events.push({ type: 'cast', tick: this.tick, champId: ch.id, champion: ch.champion, team: ch.team, ability: 'r', x: ch.x, y: ch.y });
   }
 
   private detonateLuxE(z: ZoneEntity, events: SimEvent[]): void {
@@ -2948,7 +2901,7 @@ export class RiftSimulation {
     const champs: ChampionEntity[] = [];
     const others: Array<MinionEntity | JungleMonsterEntity> = [];
     for (const c of this.champions) {
-      if (c.alive && c.team !== ch.team && dist(ch.x, ch.y, c.x, c.y) <= range) champs.push(c);
+      if (canBeHit(c) && c.team !== ch.team && dist(ch.x, ch.y, c.x, c.y) <= range) champs.push(c);
     }
     champs.sort((a, b) => (b.cc.charmTicks > 0 ? 1 : 0) - (a.cc.charmTicks > 0 ? 1 : 0) || dist(ch.x, ch.y, a.x, a.y) - dist(ch.x, ch.y, b.x, b.y));
     const res: AnyUnit[] = [];
@@ -2963,6 +2916,7 @@ export class RiftSimulation {
   }
 
   private canTarget(team: Team, unit: AnyUnit): boolean {
+    if (!canBeHit(unit)) return false;
     if (unit.kind === 'structure' || unit.kind === 'monster') return true;
     return isPointVisibleToSources(unit.x, unit.y, getBushIdAt(unit.x, unit.y),
       unit.revealTicksLeft, this.collectVisionSources(team));
@@ -3018,84 +2972,113 @@ export class RiftSimulation {
     });
   }
 
+  private canTakeLantern(ch: ChampionEntity): boolean {
+    const cc = ch.cc;
+    return canBeHit(ch) && !ch.activeDash && !cc.stunTicks && !cc.rootTicks && !cc.airborneTicks && !cc.charmTicks;
+  }
+
+  private pullToLanternOwner(ch: ChampionEntity, owner: ChampionEntity, events: SimEvent[]): void {
+    this.startDash(ch, owner.x, owner.y, 1800, owner.id);
+    events.push({ type: 'vfx', tick: this.tick, kind: 'lee_w_dash', x: ch.x, y: ch.y, toX: owner.x, toY: owner.y, team: ch.team });
+  }
+
+  private displace(target: Body, x: number, y: number): void {
+    if (!canBeHit(target)) return;
+    if (target.kind === 'champion') {
+      this.startDash(target, x, y, 1200, undefined, { kind: 'displacement' });
+      target.cc.airborneTicks = Math.max(target.cc.airborneTicks, target.activeDash!.ticksLeft);
+    } else {
+      const { dest } = resolveWallDash(target.x, target.y, x, y, target.radius);
+      target.x = quantize(dest.x);
+      target.y = quantize(dest.y);
+    }
+  }
+
+  private startDash(
+    ch: ChampionEntity, x: number, y: number, speed: number,
+    followTargetId?: number, effect?: ActiveDash['effect']
+  ) {
+    const { dest } = resolveWallDash(ch.x, ch.y, x, y, ch.radius);
+    const speedPerTick = speed / TICK_RATE;
+    this.stopOrders(ch);
+    ch.activeDash = {
+      targetX: dest.x, targetY: dest.y, speedPerTick, followTargetId, effect,
+      // Allow a moving target to run, but never chase it indefinitely.
+      ticksLeft: Math.ceil(dist(ch.x, ch.y, dest.x, dest.y) / speedPerTick) + (followTargetId !== undefined ? 10 : 1)
+    };
+    return dest;
+  }
+
+  private advanceDash(ch: ChampionEntity, dash: ActiveDash, events: SimEvent[]): void {
+    const effect = dash.effect;
+    const follow = dash.followTargetId !== undefined ? this.findUnit(dash.followTargetId) : undefined;
+    const lost = dash.followTargetId !== undefined && (!follow || !canBeHit(follow));
+    const forced = effect?.kind === 'lee_r' || effect?.kind === 'displacement';
+    const interrupted = lost || ch.stasisTicks > 0 ||
+      (!forced && (ch.cc.airborneTicks > 0 || ch.cc.charmTicks > 0));
+    const ox = ch.x;
+    const oy = ch.y;
+    const dx = (follow?.x ?? dash.targetX) - ox;
+    const dy = (follow?.y ?? dash.targetY) - oy;
+    const d = Math.hypot(dx, dy);
+    const gap = follow ? ch.radius + follow.radius : 0;
+    const remaining = Math.max(0, d - gap);
+    const travel = interrupted ? 0 : Math.min(dash.speedPerTick, remaining);
+    const arrived = !interrupted && remaining <= dash.speedPerTick;
+    dash.ticksLeft--;
+    const finish = interrupted || arrived || dash.ticksLeft <= 0;
+    const nx = ox + dx * travel / (d || 1);
+    const ny = oy + dy * travel / (d || 1);
+    // Only the landing must be walkable. Snapping every step would catch
+    // wall-crossing dashes at the near edge of the wall.
+    const pos = finish ? resolveWallBlink(ox, oy, nx, ny, ch.radius) : { x: nx, y: ny };
+    ch.x = quantize(pos.x);
+    ch.y = quantize(pos.y);
+    if (travel > 0 && !forced) {
+      ch.facingX = dx / d;
+      ch.facingY = dy / d;
+    }
+    if (finish) {
+      ch.activeDash = null;
+      // A move queued mid-dash must start on the landing side of the wall.
+      if (ch.order === 'move' || ch.order === 'attack_move') {
+        ch.waypoints = findRiftPath(ch.x, ch.y, ch.moveGoalX, ch.moveGoalY);
+      }
+    }
+    if (interrupted) return;
+
+    if (effect?.kind === 'lee_r') {
+      for (const other of this.champions) {
+        if (other === ch || other.team !== ch.team || !canBeHit(other) || effect.hitIds.includes(other.id)) continue;
+        if (segmentVsCircle(ox, oy, ch.x, ch.y, other.x, other.y, ch.radius + other.radius + 16) === null) continue;
+        effect.hitIds.push(other.id);
+        other.cc.airborneTicks = Math.max(other.cc.airborneTicks, 28);
+        this.applyDamage(effect.sourceId, oppositeTeam(ch.team), other, 180, 'physical', true, false, events);
+      }
+    } else if (effect?.kind === 'yasuo_e') {
+      const target = this.findUnit(effect.targetId);
+      if (!effect.hit && target && canBeHit(target) &&
+          segmentVsCircle(ox, oy, ch.x, ch.y, target.x, target.y, ch.radius + target.radius) !== null) {
+        effect.hit = true;
+        this.applyDamage(ch.id, ch.team, target, effect.raw, 'magic', true, false, events);
+      }
+      if (arrived && effect.queuedQ && !ch.cc.stunTicks && !ch.cc.silenceTicks) {
+        this.castChampionAbility(ch, 'q', effect.queuedQ, events, true);
+      }
+    } else if (arrived && effect?.kind === 'lee_q' && follow && dist(ch.x, ch.y, follow.x, follow.y) <= gap + 60) {
+      this.applyDamage(ch.id, ch.team, follow, effect.raw, 'physical', true, false, events);
+    } else if (arrived && effect?.kind === 'ahri_r') {
+      this.fireAhriBolts(ch);
+    }
+  }
+
   private updateChampions(events: SimEvent[]): void {
     for (const ch of this.champions) {
       if (!ch.alive) continue;
       const spec = CHAMPION_SPECS[ch.champion];
 
-      // Active dash (Lee Sin Q2 wall-crossing follow dash / R knockback)
       if (ch.activeDash) {
-        const dash = ch.activeDash;
-        let arrived = false;
-
-        if (dash.followTargetId !== undefined) {
-          const ft = this.findUnit(dash.followTargetId);
-          if (ft && ft.alive) {
-            dash.targetX = ft.x;
-            dash.targetY = ft.y;
-            const dx = ft.x - ch.x;
-            const dy = ft.y - ch.y;
-            const d = Math.hypot(dx, dy) || 1;
-            dash.dirX = dx / d;
-            dash.dirY = dy / d;
-            if (d <= dash.speedPerTick + ch.radius + ft.radius) {
-              arrived = true;
-            }
-          }
-        }
-
-        if (dash.passesWalls) {
-          const isFinal = arrived || dash.ticksLeft <= 1;
-          let nx = arrived ? dash.targetX : ch.x + dash.dirX * dash.speedPerTick;
-          let ny = arrived ? dash.targetY : ch.y + dash.dirY * dash.speedPerTick;
-          // Stand slightly in front of follow-target so immediate follow-up casts (e.g. Lee Sin R) keep direction
-          if (arrived && dash.followTargetId !== undefined) {
-            const ft = this.findUnit(dash.followTargetId);
-            if (ft) {
-              const offset = Math.max(24, (ch.radius + ft.radius) * 0.8);
-              nx = ft.x - dash.dirX * offset;
-              ny = ft.y - dash.dirY * offset;
-            }
-          }
-          if (isFinal) {
-            // Land cleanly on valid walkable ground (never inside a wall!)
-            const safe = resolveWallBlink(ch.x, ch.y, nx, ny, ch.radius);
-            ch.x = quantize(safe.x);
-            ch.y = quantize(safe.y);
-          } else {
-            ch.x = quantize(clamp(nx, ch.radius, WORLD_SIZE - ch.radius));
-            ch.y = quantize(clamp(ny, ch.radius, WORLD_SIZE - ch.radius));
-          }
-        } else {
-          const nx = ch.x + dash.dirX * dash.speedPerTick;
-          const ny = ch.y + dash.dirY * dash.speedPerTick;
-          const res = resolveTerrainWallSlide(nx, ny, ch.radius);
-          ch.x = quantize(res.x);
-          ch.y = quantize(res.y);
-        }
-
-        if (dash.passThroughDamage) {
-          for (const other of this.champions) {
-            if (other.alive && other.id !== ch.id && other.team === ch.team && !dash.hitIds?.includes(other.id)) {
-              if (dist(ch.x, ch.y, other.x, other.y) <= ch.radius + other.radius + 16) {
-                dash.hitIds?.push(other.id);
-                other.cc.airborneTicks = 28;
-                this.applyDamage(ch.id, oppositeTeam(ch.team), other, 180, 'physical', true, false, events);
-              }
-            }
-          }
-        }
-
-        dash.ticksLeft--;
-        if (arrived || dash.ticksLeft <= 0) {
-          if (dash.damageOnArrive) {
-            const t = this.findUnit(dash.damageOnArrive.targetId);
-            if (t && t.alive) {
-              this.applyDamage(ch.id, ch.team, t, dash.damageOnArrive.raw, dash.damageOnArrive.type, true, false, events);
-            }
-          }
-          ch.activeDash = null;
-        }
+        this.advanceDash(ch, ch.activeDash, events);
         continue;
       }
 
@@ -3109,7 +3092,7 @@ export class RiftSimulation {
           const dy = src.y - ch.y;
           const d = Math.hypot(dx, dy) || 1;
           const step = (ch.stats.moveSpeed * 0.45) / TICK_RATE;
-          const res = resolveTerrainWallSlide(ch.x + (dx / d) * step, ch.y + (dy / d) * step, ch.radius);
+          const res = walkStep(ch, (dx / d) * step, (dy / d) * step, this.bodies);
           ch.x = quantize(res.x);
           ch.y = quantize(res.y);
         }
@@ -3237,20 +3220,21 @@ export class RiftSimulation {
       const dx = wp.x - ch.x;
       const dy = wp.y - ch.y;
       const d = Math.hypot(dx, dy);
-      if (d <= rem) {
-        const res = resolveTerrainWallSlide(wp.x, wp.y, ch.radius);
-        ch.x = res.x;
-        ch.y = res.y;
-        rem -= d;
+      if (d < 0.01) {
         ch.waypoints.shift();
-      } else {
-        ch.facingX = dx / d;
-        ch.facingY = dy / d;
-        const res = resolveTerrainWallSlide(ch.x + (dx / d) * rem, ch.y + (dy / d) * rem, ch.radius);
-        ch.x = res.x;
-        ch.y = res.y;
-        rem = 0;
+        continue;
       }
+      const step = Math.min(rem, d);
+      const next = walkStep(ch, dx * step / d, dy * step / d, this.bodies);
+      const moved = dist(ch.x, ch.y, next.x, next.y);
+      if (moved > 0.01) {
+        ch.facingX = (next.x - ch.x) / moved;
+        ch.facingY = (next.y - ch.y) / moved;
+      }
+      ch.x = next.x;
+      ch.y = next.y;
+      rem -= step;
+      if (d <= step) ch.waypoints.shift();
     }
     ch.x = quantize(ch.x);
     ch.y = quantize(ch.y);
@@ -3380,7 +3364,7 @@ export class RiftSimulation {
         const gap = md - (ch.radius + target.radius + 18);
         if (gap > 2 && md > 1) {
           const lunge = Math.min(14, gap);
-          const pos = resolveTerrainWallSlide(ch.x + (mdx / md) * lunge, ch.y + (mdy / md) * lunge, ch.radius);
+          const pos = walkStep(ch, (mdx / md) * lunge, (mdy / md) * lunge, this.bodies);
           ch.x = quantize(pos.x);
           ch.y = quantize(pos.y);
         }
@@ -3525,8 +3509,9 @@ export class RiftSimulation {
           const speed = (m.cc.slowTicks > 0 ? 1 - m.cc.slowPct : 1) * 7.2;
           m.facingX = dx / d;
           m.facingY = dy / d;
-          m.x = quantize(m.x + (dx / d) * speed);
-          m.y = quantize(m.y + (dy / d) * speed);
+          const next = walkStep(m, m.facingX * speed, m.facingY * speed, this.bodies);
+          m.x = quantize(next.x);
+          m.y = quantize(next.y);
         }
       }
     }
@@ -3619,9 +3604,10 @@ export class RiftSimulation {
           mo.nextAttackReadyTick = this.tick + 34;
           this.applyDamage(mo.id, 'red', t, mo.damage, 'physical', false, true, events);
         }
-      } else {
-        mo.x = quantize(mo.x + ((t.x - mo.x) / d) * 6.5);
-        mo.y = quantize(mo.y + ((t.y - mo.y) / d) * 6.5);
+      } else if (mo.cc.rootTicks <= 0) {
+        const next = walkStep(mo, ((t.x - mo.x) / d) * 6.5, ((t.y - mo.y) / d) * 6.5, this.bodies);
+        mo.x = quantize(next.x);
+        mo.y = quantize(next.y);
       }
     }
   }
@@ -3630,115 +3616,65 @@ export class RiftSimulation {
     for (const p of this.projectiles) {
       if (!p.alive) continue;
 
-      if (p.kind === 'homing' || p.kind === 'minion_bolt' || p.kind === 'turret_bolt') {
-        const t = p.targetId !== null ? this.findUnit(p.targetId) : undefined;
-        if (!t || !t.alive) {
+      const homing = p.kind === 'homing' || p.kind === 'minion_bolt' || p.kind === 'turret_bolt';
+      const boomerang = p.kind === 'ahri_q' || p.kind === 'lux_w';
+      const targetId = p.returning ? p.sourceId : p.targetId;
+      const target = (homing || p.returning) && targetId !== null ? this.findUnit(targetId) : undefined;
+      let step = Math.min(p.speedPerTick, Math.max(0, p.maxRange - p.distanceTraveled));
+      let arrived = false;
+      if (homing || p.returning) {
+        if (!target || !target.alive || (homing && !canBeHit(target))) {
           p.alive = false;
           continue;
         }
-        const dx = t.x - p.x;
-        const dy = t.y - p.y;
+        const dx = target.x - p.x;
+        const dy = target.y - p.y;
         const d = Math.hypot(dx, dy);
-        if (d <= p.speedPerTick + t.radius) {
-          p.alive = false;
-          this.applyDamage(p.sourceId, p.team, t, p.damage, p.damageType, p.isAbility, false, events);
-        } else {
-          p.dirX = dx / d;
-          p.dirY = dy / d;
-          p.x = quantize(p.x + p.dirX * p.speedPerTick);
-          p.y = quantize(p.y + p.dirY * p.speedPerTick);
-        }
-        continue;
+        p.dirX = dx / (d || 1);
+        p.dirY = dy / (d || 1);
+        const remaining = homing ? Math.max(0, d - target.radius) : d;
+        step = Math.min(p.speedPerTick, remaining);
+        arrived = remaining <= p.speedPerTick;
       }
 
-      // Boomerang return step for Ahri Q and Lux W
-      if ((p.kind === 'ahri_q' || p.kind === 'lux_w') && p.returning) {
-        const owner = this.champions.find((c) => c.id === p.sourceId);
-        if (!owner || !owner.alive) {
-          p.alive = false;
-          continue;
-        }
-        const dx = owner.x - p.x;
-        const dy = owner.y - p.y;
-        const d = Math.hypot(dx, dy) || 1;
-        p.dirX = dx / d;
-        p.dirY = dy / d;
-        const nx = p.x + p.dirX * p.speedPerTick;
-        const ny = p.y + p.dirY * p.speedPerTick;
-
-        if (p.kind === 'ahri_q') {
-          this.checkSkillshotHits(p, p.x, p.y, nx, ny, true, events);
-        } else {
-          for (const ally of this.champions) {
-            if (ally.alive && ally.team === p.team && !p.hitIds.includes(ally.id) && segmentVsCircle(p.x, p.y, nx, ny, ally.x, ally.y, ally.radius + p.radius) !== null) {
-              p.hitIds.push(ally.id);
-              ally.shield = Math.max(ally.shield, p.damage);
-              ally.shieldTicks = 75;
-            }
-          }
-        }
-        p.x = quantize(nx);
-        p.y = quantize(ny);
-        if (d <= p.speedPerTick + owner.radius) {
-          p.alive = false;
-        }
-        continue;
-      }
-
-      // Linear skillshots pass through walls by default (authentic LoL behavior)
-      const nx = p.x + p.dirX * p.speedPerTick;
-      const ny = p.y + p.dirY * p.speedPerTick;
-
-      if (nx < -100 || nx > WORLD_SIZE + 100 || ny < -100 || ny > WORLD_SIZE + 100) {
+      const nx = p.x + p.dirX * step;
+      const ny = p.y + p.dirY * step;
+      const wall = windWallContact(p, nx, ny, this.zones);
+      if (p.passesWalls === false && segmentHitsTerrainWall(p.x, p.y, nx, ny, p.radius * 0.4)) {
         p.alive = false;
         continue;
       }
 
-      // Yasuo Wind Wall destroys all hostile projectiles crossing the barrier!
-      let blockedByWindWall = false;
-      for (const z of this.zones) {
-        if (z.kind !== 'yasuo_windwall' || z.team === p.team) continue;
-        const hw = z.halfWidth ?? 165;
-        const tx = z.dirX ?? 1;
-        const ty = z.dirY ?? 0;
-        const ax = z.x - tx * hw;
-        const ay = z.y - ty * hw;
-        const bx = z.x + tx * hw;
-        const by = z.y + ty * hw;
-        if (segmentsIntersect(p.x, p.y, nx, ny, ax, ay, bx, by)) {
-          blockedByWindWall = true;
-          break;
+      if (homing && target) {
+        if (arrived && wall === null) {
+          this.applyDamage(p.sourceId, p.team, target, p.damage, p.damageType, p.isAbility, false, events);
         }
-      }
-      if (blockedByWindWall) {
-        p.alive = false;
-        continue;
-      }
-
-      if (p.passesWalls === false) {
-        if (segmentHitsTerrainWall(p.x, p.y, nx, ny, p.radius * 0.4)) {
-          p.alive = false;
-          continue;
-        }
-      }
-
-      if (p.kind === 'lux_w') {
+      } else if (p.kind === 'lux_w') {
         for (const ally of this.champions) {
-          if (ally.alive && ally.team === p.team && !p.hitIds.includes(ally.id) && segmentVsCircle(p.x, p.y, nx, ny, ally.x, ally.y, ally.radius + p.radius) !== null) {
-            p.hitIds.push(ally.id);
-            ally.shield = Math.max(ally.shield, p.damage);
-            ally.shieldTicks = 75;
-          }
+          if (!canBeHit(ally) || ally.team !== p.team || p.hitIds.includes(ally.id)) continue;
+          const time = segmentVsCircle(p.x, p.y, nx, ny, ally.x, ally.y, ally.radius + p.radius);
+          if (time === null || (wall !== null && time >= wall)) continue;
+          p.hitIds.push(ally.id);
+          ally.shield = Math.max(ally.shield, p.damage);
+          ally.shieldTicks = 75;
         }
       } else {
-        this.checkSkillshotHits(p, p.x, p.y, nx, ny, false, events);
+        const impacts = projectileImpacts(p, nx, ny, this.champions, this.minions, this.monsters, this.structures);
+        for (const { unit, time } of impacts) {
+          if (!p.alive || (wall !== null && time >= wall)) break;
+          if (canBeHit(unit)) this.applySkillshotHit(p, unit, events);
+        }
       }
 
+      if (wall !== null || arrived || nx < -100 || nx > WORLD_SIZE + 100 || ny < -100 || ny > WORLD_SIZE + 100) {
+        p.alive = false;
+      }
+      if (!p.alive) continue;
       p.x = quantize(nx);
       p.y = quantize(ny);
-      p.distanceTraveled += p.speedPerTick;
-      if (p.distanceTraveled >= p.maxRange) {
-        if (p.kind === 'ahri_q' || p.kind === 'lux_w') {
+      p.distanceTraveled += step;
+      if (!homing && !p.returning && p.distanceTraveled >= p.maxRange) {
+        if (boomerang) {
           p.returning = true;
           p.hitIds = [];
         } else {
@@ -3749,122 +3685,99 @@ export class RiftSimulation {
     this.projectiles = this.projectiles.filter((p) => p.alive);
   }
 
-  private checkSkillshotHits(
-    p: ProjectileEntity,
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number,
-    isReturn: boolean,
-    events: SimEvent[]
-  ): void {
+  private applySkillshotHit(p: ProjectileEntity, u: AnyUnit, events: SimEvent[]): void {
     const owner = this.champions.find((c) => c.id === p.sourceId);
+    p.hitIds.push(u.id);
 
-    const checkUnit = (u: AnyUnit) => {
-      if (!p.alive || !u.alive || (u.kind !== 'monster' && u.team === p.team)) return;
-      if (p.hitIds.includes(u.id)) return;
-      if (u.kind === 'structure' && (p.kind !== 'ezreal_w' || u.invulnerable)) return;
-      if (p.kind === 'ezreal_w' && u.kind === 'minion') return;
-      if (segmentVsCircle(x1, y1, x2, y2, u.x, u.y, u.radius + p.radius) === null) return;
-
-      p.hitIds.push(u.id);
-
-      if (p.kind === 'lee_q') {
-        p.alive = false;
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
-        if (owner && u.alive && u.kind !== 'structure') {
-          owner.leeQMarkTargetId = u.id;
-          owner.leeQMarkTicks = 90;
-          u.markedByLeeQOwnerId = owner.id;
-          u.markedByLeeQTicks = 90;
-        }
-      } else if (p.kind === 'ahri_q') {
-        this.applyDamage(p.sourceId, p.team, u, p.damage, isReturn ? 'true' : 'magic', true, false, events);
-      } else if (p.kind === 'ahri_e') {
-        p.alive = false;
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
-        if (u.kind !== 'structure' && u.alive) {
-          const rank = Math.max(1, owner?.ranks.e ?? 1);
-          this.applyTimedCC(u, 'charm', Math.round((1.1 + rank * 0.15) * TICK_RATE), { sourceId: p.sourceId });
-        }
-      } else if (p.kind === 'ezreal_q') {
-        p.alive = false;
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+    if (p.kind === 'lee_q') {
+      p.alive = false;
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+      if (owner && u.alive && u.kind !== 'structure') {
+        owner.leeQMarkTargetId = u.id;
+        owner.leeQMarkTicks = 90;
+        u.markedByLeeQOwnerId = owner.id;
+        u.markedByLeeQTicks = 90;
+      }
+    } else if (p.kind === 'ahri_q') {
+      this.applyDamage(p.sourceId, p.team, u, p.damage, p.returning ? 'true' : 'magic', true, false, events);
+    } else if (p.kind === 'ahri_e') {
+      p.alive = false;
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+      if (u.kind !== 'structure' && u.alive) {
+        const rank = Math.max(1, owner?.ranks.e ?? 1);
+        this.applyTimedCC(u, 'charm', Math.round((1.1 + rank * 0.15) * TICK_RATE), { sourceId: p.sourceId });
+      }
+    } else if (p.kind === 'ezreal_q') {
+      p.alive = false;
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+      if (owner) {
+        owner.cd.q = Math.max(0, owner.cd.q - 45);
+        owner.cd.w = Math.max(0, owner.cd.w - 45);
+        owner.cd.e = Math.max(0, owner.cd.e - 45);
+        owner.cd.r = Math.max(0, owner.cd.r - 45);
+      }
+    } else if (p.kind === 'ezreal_w') {
+      p.alive = false;
+      if (u.kind !== 'minion') {
+        u.markedByEzrealWOwnerId = p.sourceId;
+        u.markedByEzrealWTicks = 120;
+      }
+    } else if (p.kind === 'ezreal_r') {
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+    } else if (p.kind === 'lux_q') {
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+      if (u.kind !== 'structure' && u.alive) {
+        this.applyTimedCC(u, 'root', 52); // 1.75s root (subject to Tenacity)
         if (owner) {
-          owner.cd.q = Math.max(0, owner.cd.q - 45);
-          owner.cd.w = Math.max(0, owner.cd.w - 45);
-          owner.cd.e = Math.max(0, owner.cd.e - 45);
-          owner.cd.r = Math.max(0, owner.cd.r - 45);
-        }
-      } else if (p.kind === 'ezreal_w') {
-        p.alive = false;
-        if (u.kind !== 'minion') {
-          u.markedByEzrealWOwnerId = p.sourceId;
-          u.markedByEzrealWTicks = 120;
-        }
-      } else if (p.kind === 'ezreal_r') {
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
-      } else if (p.kind === 'lux_q') {
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
-        if (u.kind !== 'structure' && u.alive) {
-          this.applyTimedCC(u, 'root', 52); // 1.75s root (subject to Tenacity)
-          if (owner) {
-            u.markedByLuxPOwnerId = owner.id;
-            u.markedByLuxPTicks = 6 * TICK_RATE;
-          }
-        }
-        if (p.hitIds.length >= 2) p.alive = false;
-      } else if (p.kind === 'yasuo_q3') {
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
-        if (u.kind !== 'structure' && u.alive) {
-          u.cc.airborneTicks = Math.max(u.cc.airborneTicks, 32); // Tornado knockup (Tenacity immune!)
-        }
-      } else if (p.kind === 'jinx_w') {
-        p.alive = false;
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
-        if (u.kind !== 'structure' && u.alive) {
-          this.applyTimedCC(u, 'slow', 60, { slowPct: 0.45 });
-        }
-      } else if (p.kind === 'jinx_r') {
-        if (u.kind !== 'champion') return; // Global rocket explodes on first enemy champion!
-        p.alive = false;
-        events.push({ type: 'vfx', tick: this.tick, kind: 'jinx_r_boom', x: u.x, y: u.y, radius: 260, team: p.team });
-        const boom = (v: AnyUnit) => {
-          if (!v.alive || v.kind === 'structure' || (v.kind !== 'monster' && v.team === p.team)) return;
-          const d = dist(u.x, u.y, v.x, v.y);
-          if (d <= 260 + v.radius) {
-            const missing = v.maxHp - v.hp;
-            const raw = (p.damage + missing * 0.25) * (v.id === u.id ? 1 : 0.8);
-            this.applyDamage(p.sourceId, p.team, v, raw, 'physical', true, false, events);
-          }
-        };
-        for (const e of this.champions) boom(e);
-        for (const m of this.minions) boom(m);
-      } else if (p.kind === 'thresh_q') {
-        p.alive = false;
-        this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
-        if (u.kind !== 'structure' && u.alive) {
-          this.applyTimedCC(u, 'stun', 45);
-          if (owner && owner.champion === 'thresh') {
-            owner.threshQHookTargetId = u.id;
-            owner.threshQHookTicks = 60;
-          }
+          u.markedByLuxPOwnerId = owner.id;
+          u.markedByLuxPTicks = 6 * TICK_RATE;
         }
       }
-
-      // Ezreal passive stack on ability hit
-      if (owner && owner.champion === 'ezreal' && p.isAbility) {
-        owner.ezrealPassiveStacks = Math.min(5, owner.ezrealPassiveStacks + 1);
-        owner.ezrealPassiveTicks = 6 * TICK_RATE;
-        this.refreshChampionStats(owner);
+      if (p.hitIds.length >= 2) p.alive = false;
+    } else if (p.kind === 'yasuo_q3') {
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+      if (u.kind !== 'structure' && u.alive) {
+        u.cc.airborneTicks = Math.max(u.cc.airborneTicks, 32); // Tornado knockup (Tenacity immune!)
       }
-    };
+    } else if (p.kind === 'jinx_w') {
+      p.alive = false;
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'physical', true, false, events);
+      if (u.kind !== 'structure' && u.alive) {
+        this.applyTimedCC(u, 'slow', 60, { slowPct: 0.45 });
+      }
+    } else if (p.kind === 'jinx_r') {
+      if (u.kind !== 'champion') return; // Global rocket explodes on first enemy champion!
+      p.alive = false;
+      events.push({ type: 'vfx', tick: this.tick, kind: 'jinx_r_boom', x: u.x, y: u.y, radius: 260, team: p.team });
+      const boom = (v: AnyUnit) => {
+        if (!v.alive || v.kind === 'structure' || (v.kind !== 'monster' && v.team === p.team)) return;
+        const d = dist(u.x, u.y, v.x, v.y);
+        if (d <= 260 + v.radius) {
+          const missing = v.maxHp - v.hp;
+          const raw = (p.damage + missing * 0.25) * (v.id === u.id ? 1 : 0.8);
+          this.applyDamage(p.sourceId, p.team, v, raw, 'physical', true, false, events);
+        }
+      };
+      for (const e of this.champions) boom(e);
+      for (const m of this.minions) boom(m);
+      for (const mo of this.monsters) boom(mo);
+    } else if (p.kind === 'thresh_q') {
+      p.alive = false;
+      this.applyDamage(p.sourceId, p.team, u, p.damage, 'magic', true, false, events);
+      if (u.kind !== 'structure' && u.alive) {
+        this.applyTimedCC(u, 'stun', 45);
+        if (owner && owner.champion === 'thresh') {
+          owner.threshQHookTargetId = u.id;
+          owner.threshQHookTicks = 60;
+        }
+      }
+    }
 
-    for (const c of this.champions) checkUnit(c);
-    for (const m of this.minions) checkUnit(m);
-    for (const mo of this.monsters) if (mo.alive) checkUnit(mo);
-    if (p.kind === 'ezreal_w') {
-      for (const s of this.structures) checkUnit(s);
+    // Ezreal passive stack on ability hit
+    if (owner && owner.champion === 'ezreal' && p.isAbility) {
+      owner.ezrealPassiveStacks = Math.min(5, owner.ezrealPassiveStacks + 1);
+      owner.ezrealPassiveTicks = 6 * TICK_RATE;
+      this.refreshChampionStats(owner);
     }
   }
 
@@ -4486,19 +4399,19 @@ export class RiftSimulation {
   private separateChampions(): void {
     for (let i = 0; i < this.champions.length; i++) {
       const a = this.champions[i]!;
-      if (!a.alive || a.activeDash || a.ghostTicks > 0 || a.stasisTicks > 0 || a.untargetableTicks > 0) continue;
+      if (!blocksMovement(a)) continue;
       for (let j = i + 1; j < this.champions.length; j++) {
         const b = this.champions[j]!;
-        if (!b.alive || b.activeDash || b.ghostTicks > 0 || b.stasisTicks > 0 || b.untargetableTicks > 0) continue;
+        if (!blocksMovement(b)) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const minDist = a.radius + b.radius - 6;
         const d2 = dx * dx + dy * dy;
-        if (d2 >= minDist * minDist || d2 < 0.01) continue;
+        if (d2 >= minDist * minDist) continue;
         const d = Math.sqrt(d2);
         const push = Math.min(5, (minDist - d) * 0.5);
-        const nx = dx / d;
-        const ny = dy / d;
+        const nx = d ? dx / d : 1;
+        const ny = d ? dy / d : 0;
         const pa = resolveTerrainWallSlide(a.x - nx * push, a.y - ny * push, a.radius);
         const pb = resolveTerrainWallSlide(b.x + nx * push, b.y + ny * push, b.radius);
         a.x = quantize(pa.x);
@@ -4615,7 +4528,7 @@ export class RiftSimulation {
         garenWActive: c.garenWTicks > 0,
         ignited: c.igniteTicks > 0,
         exhausted: c.exhaustTicks > 0,
-        ghosting: c.ghostTicks > 0,
+        ghosting: isGhosted(c),
         markedByLeeQ: c.markedByLeeQOwnerId !== null && c.markedByLeeQTicks > 0,
         markedByEzrealW: c.markedByEzrealWOwnerId !== null && c.markedByEzrealWTicks > 0,
         markedByLuxP: c.markedByLuxPOwnerId !== null && c.markedByLuxPTicks > 0,

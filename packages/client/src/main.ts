@@ -716,7 +716,7 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   if (me.threshSouls > 0) buffs.push({ label: `S:${me.threshSouls}`, cls: '', tip: `Damnation: ${me.threshSouls} Souls collected (+Armor & +AP)` });
   if (me.ignited) buffs.push({ label: 'IGN', cls: 'debuff', tip: 'Ignited: True Damage DoT & -40% healing' });
   if (me.exhausted) buffs.push({ label: 'EXH', cls: 'debuff', tip: 'Exhausted: Slowed & -35% damage dealt' });
-  if (me.ghosting) buffs.push({ label: 'GHO', cls: '', tip: 'Ghost: Increased MS & ignores unit collision' });
+  if (me.ghosting) buffs.push({ label: 'GHO', cls: '', tip: 'Ghosting: Walk through units. Terrain and skillshots still apply.' });
   if (me.homeguard) buffs.push({ label: 'HG', cls: 'gold', tip: 'Homeguard: +42% Movement Speed leaving Fountain' });
   const buffSig = buffs.map((b) => b.label).join('|');
   if (buffSig !== lastBuffSig) {

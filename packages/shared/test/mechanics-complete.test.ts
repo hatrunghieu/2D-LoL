@@ -200,6 +200,11 @@ describe('Complete LoL Mechanics (Items, Jungle, Objectives, Combat, Surrender)'
     });
     sim.queueCommand({ slot: 5, seq: 1, intent: 'take_lantern' });
     sim.step();
+    expect(ally.activeDash).not.toBeNull();
+    expect(ally.x).toBeGreaterThan(5050);
+    expect(ally.x).toBeLessThan(5300);
+    for (let i = 0; i < 8; i++) sim.step();
+    expect(ally.activeDash).toBeNull();
     expect(Math.hypot(ally.x - thresh.x, ally.y - thresh.y)).toBeLessThan(120);
     expect(ally.shield).toBeGreaterThanOrEqual(140);
 

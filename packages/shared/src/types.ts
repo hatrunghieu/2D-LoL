@@ -93,16 +93,15 @@ export interface PendingAttack {
 export interface ActiveDash {
   targetX: number;
   targetY: number;
-  dirX: number;
-  dirY: number;
   speedPerTick: number;
   ticksLeft: number;
-  damageOnArrive?: { targetId: number; raw: number; type: 'physical' | 'magic' };
-  knockbackTargetId?: number;
-  passThroughDamage?: boolean;
-  passesWalls?: boolean;
   followTargetId?: number;
-  hitIds?: number[];
+  effect?:
+    | { kind: 'lee_q'; raw: number }
+    | { kind: 'lee_r'; sourceId: number; hitIds: number[] }
+    | { kind: 'ahri_r' }
+    | { kind: 'displacement' }
+    | { kind: 'yasuo_e'; targetId: number; raw: number; hit: boolean; queuedQ?: ScheduledCommand };
 }
 
 export interface PendingBeam {
@@ -255,7 +254,6 @@ export interface ChampionEntity {
   yasuoQStackTicks: number;
   yasuoRPenTicks: number;
   yasuoECooldowns: Record<number, number>;
-  yasuoEDashingTicks: number;
   jinxFishbones: boolean;
   jinxMinigunStacks: number;
   jinxMinigunTicks: number;
