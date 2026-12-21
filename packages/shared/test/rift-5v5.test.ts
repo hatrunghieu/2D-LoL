@@ -35,11 +35,17 @@ describe("5v5 Summoner's Rift soak & Nexus win", () => {
       slots: createDefault5v5Slots('blue', 'garen', null),
       disableBots: true
     });
+    expect(sim.getTeamSnapshot('blue').champions).toHaveLength(5);
     const redNexus = sim.structures.find((s) => s.team === 'red' && s.structureKind === 'nexus')!;
     redNexus.invulnerable = false;
     redNexus.hp = 0;
     redNexus.alive = false;
     sim.step();
     expect(sim.matchResult).toBe('blue_win');
+    for (const team of ['blue', 'red'] as const) {
+      const final = sim.getTeamSnapshot(team);
+      expect(final.champions).toHaveLength(10);
+      for (const c of final.champions) expect(c.gold).toBe(sim.getChampionBySlot(c.slot).gold);
+    }
   });
 });

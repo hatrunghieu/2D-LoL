@@ -54,6 +54,9 @@ let selectedSpellF: SummonerSpellId = CHAMPION_SPECS.ahri.defaultF;
 let shopOpen = false;
 let shopCat = 'rec';
 let shopSearchQuery = '';
+let shopLayoutKey = '';
+let shopGold = -1;
+const shopPrices = new Map<HTMLButtonElement, number>();
 let roleFilter: 'all' | Role = 'all';
 let lastBuffSig = '';
 let lastAllySig = '';
@@ -357,20 +360,32 @@ function renderShop(): void {
   const myTeam = transport?.getMeta().team ?? selectedTeam;
   const me = latestSnap?.champions.find((c) => c.slot === transport?.getMeta().slot);
   if (!me) return;
-  $('shop-gold').textContent = `${Math.floor(me.gold)}g`;
   const f = getTeamFountain(myTeam);
   const inFountain = !me.alive || Math.hypot(me.x - f.x, me.y - f.y) <= FOUNTAIN_SHOP_RADIUS;
-  $('shop-note').textContent = inFountain ? 'Click item to buy · Auto-combines components · Right-click inv to sell' : 'Return to Fountain (B) to buy/sell';
+  const q = shopSearchQuery.trim().toLowerCase();
+  const layoutKey = JSON.stringify([me.champion, me.items, shopCat, q, inFountain]);
   const undoBtn = $<HTMLButtonElement>('shop-undo-btn');
   undoBtn.disabled = !me.canUndoShop || !inFountain;
 
+  // A snapshot can arrive between pointer down and up. Keep the buttons
+  // mounted when only the player's balance changes.
+  if (layoutKey === shopLayoutKey && shopGold === me.gold) return;
+  shopGold = me.gold;
+  $('shop-gold').textContent = `${Math.floor(me.gold)}g`;
+  if (layoutKey === shopLayoutKey) {
+    shopPrices.forEach((cost, btn) => btn.classList.toggle('unaffordable', shopGold < cost));
+    return;
+  }
+  shopLayoutKey = layoutKey;
+  shopPrices.clear();
+  hideTooltip();
+  $('shop-note').textContent = inFountain ? 'Click item to buy · Auto-combines components · Right-click inv to sell' : 'Return to Fountain (B) to buy/sell';
   const baseList =
     shopCat === 'rec'
       ? RECOMMENDED_ITEMS[me.champion].map((id) => ITEM_BY_ID[id]!).filter(Boolean)
       : shopCat === 'all'
         ? ITEMS
         : ITEMS.filter((i) => i.category === shopCat);
-  const q = shopSearchQuery.trim().toLowerCase();
   const list = q
     ? ITEMS.filter(
         (i) =>
@@ -384,10 +399,10 @@ function renderShop(): void {
   for (const item of list) {
     const plan = computePurchasePlan(me.items, item.id);
     const owned = !item.consumableHeal && me.items.includes(item.id) && !plan.ok && plan.reason === 'Already owned';
-    const cantAfford = me.gold < plan.cost;
-    const blocked = !plan.ok || cantAfford || !inFountain;
     const btn = document.createElement('button');
-    btn.className = `item-card${blocked ? ' unaffordable' : ''}`;
+    const available = plan.ok && inFountain;
+    if (available) shopPrices.set(btn, plan.cost);
+    btn.className = `item-card${!available || shopGold < plan.cost ? ' unaffordable' : ''}`;
 
     const pctKeys = new Set(['attackSpeed', 'critChance', 'lifeSteal', 'tenacity', 'armorPenPct', 'magicPenPct']);
     const statsStr = Object.entries(item.stats)
@@ -411,12 +426,14 @@ function renderShop(): void {
       </div>
     `;
     bindTooltip(btn, () => {
+      const cantAfford = shopGold < plan.cost;
+      const blocked = !available || cantAfford;
       const reason = !inFountain
         ? 'Return to Fountain (B) to buy'
         : !plan.ok
           ? plan.reason ?? 'Unavailable'
           : cantAfford
-            ? `Need ${Math.ceil(plan.cost - me.gold)} more gold`
+            ? `Need ${Math.ceil(plan.cost - shopGold)} more gold`
             : 'Click or Right-click to buy';
       return `<div class="tt-head"><span>${item.name}</span><span class="tt-cost">${plan.cost}g${plan.discount > 0 ? ` (-${plan.discount}g)` : ''}</span></div>
         <div class="tt-meta">${statsStr || item.tier.toUpperCase()}</div>
@@ -812,20 +829,26 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
   }
 
   const inv = $('inv-grid');
-  inv.innerHTML = '';
   me.items.forEach((id, idx) => {
+    const previous = inv.children[idx] as HTMLElement | undefined;
+    const seconds = Math.ceil((id === 'zhonyas' ? me.zhonyaCd : id === 'locket' ? me.locketCd : 0) / TICK_RATE);
+    if (previous && previous.dataset.item === (id ?? '')) {
+      const mask = previous.querySelector('.cd-mask');
+      const label = seconds > 0 ? String(seconds) : '';
+      if (mask && mask.textContent !== label) mask.textContent = label;
+      mask?.classList.toggle('hidden', !label);
+      return;
+    }
     const cell = document.createElement('div');
+    cell.dataset.item = id ?? '';
     cell.className = `inv-slot${id ? ' filled' : ''}`;
     const keyTag = `<span class="inv-key">${idx + 1}</span>`;
     if (id) {
       const spec = ITEM_BY_ID[id];
       const itemName = spec?.name ?? id;
-      const cdHtml =
-        id === 'zhonyas' && me.zhonyaCd > 0
-          ? `<div class="cd-mask">${Math.ceil(me.zhonyaCd / TICK_RATE)}</div>`
-          : id === 'locket' && me.locketCd > 0
-            ? `<div class="cd-mask">${Math.ceil(me.locketCd / TICK_RATE)}</div>`
-            : '';
+      const cdHtml = id === 'zhonyas' || id === 'locket'
+        ? `<div class="cd-mask${seconds > 0 ? '' : ' hidden'}">${seconds || ''}</div>`
+        : '';
       cell.innerHTML = `${keyTag}<img class="inv-icon" src="${itemIconUrl(id)}" alt="${itemName}" onerror="this.remove();" />${cdHtml}`;
       cell.title = `${itemName}${spec?.activeEffect ? ` [${idx + 1} Use]` : ''} (Right-click in fountain to sell)`;
       cell.addEventListener('click', () => {
@@ -839,7 +862,8 @@ function updateHud(snap: RiftSnapshot, mySlot: number, _myTeam: Team): void {
       e.preventDefault();
       if (id) input.emit('sell_item', { itemSlot: idx });
     });
-    inv.appendChild(cell);
+    if (previous) previous.replaceWith(cell);
+    else inv.appendChild(cell);
   });
 
   $('hud-gold').textContent = `${Math.floor(me.gold)}g`;

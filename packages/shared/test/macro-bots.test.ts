@@ -54,6 +54,27 @@ describe('Macro Depth & Bot Difficulty (Phase D)', () => {
     expect(sim.blueDragonElements.length).toBe(1);
   });
 
+  it('escapes a losing duel, then lets a safe recall finish', () => {
+    const sim = new RiftSimulation({
+      seed: 12,
+      slots: createDefault5v5Slots('blue', 'ezreal', 3, 'flash', 'heal'),
+      disableBots: true
+    });
+    const bot = new RiftBotAI(3, 'blue', 'adc', 'ezreal', 0);
+    const me = sim.getChampionBySlot(3);
+    const enemy = sim.getChampionBySlot(8);
+    me.hp = me.maxHp * 0.35;
+    me.x = me.y = enemy.y = 4000;
+    enemy.x = 4200;
+    const escape = bot.decide(sim.getTeamSnapshot('blue'), 10);
+    expect(escape.some((cmd) => cmd.intent === 'cast_d')).toBe(true);
+    expect(escape.at(-1)?.intent).toBe('move');
+    enemy.x = 7000;
+    expect(bot.decide(sim.getTeamSnapshot('blue'), 20).at(-1)?.intent).toBe('recall');
+    me.recallEndTick = 240;
+    expect(bot.decide(sim.getTeamSnapshot('blue'), 30).some((cmd) => cmd.intent === 'move')).toBe(false);
+  });
+
   it('scales Bot AI think cadence by difficulty and sidesteps skillshots on Hard', () => {
     const easy = new RiftBotAI(0, 'blue', 'top', 'garen', 0, 'easy');
     const norm = new RiftBotAI(0, 'blue', 'top', 'garen', 0, 'normal');

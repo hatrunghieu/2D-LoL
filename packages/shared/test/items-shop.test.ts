@@ -4,6 +4,7 @@ import {
   computePurchasePlan,
   createDefault5v5Slots,
   ITEM_BY_ID,
+  PASSIVE_GOLD_PER_SEC,
   RiftSimulation,
   TICK_RATE
 } from '../src/index.js';
@@ -84,6 +85,63 @@ describe('Item Shop Overhaul (Phase A)', () => {
     sim.queueCommand({ slot: 3, seq: 4, intent: 'undo_shop' });
     sim.step();
     expect(ez.items).toContain('bf_sword');
+  });
+
+  it('keeps passive income when undoing a sale and then the original purchase', () => {
+    const sim = makeSim();
+    const ez = sim.getChampionBySlot(3);
+    const initial = ez.gold;
+    sim.queueCommand({ slot: 3, seq: 1, intent: 'buy_item', itemId: 'long_sword' });
+    sim.step();
+    const afterPurchase = ez.gold;
+    sim.queueCommand({ slot: 3, seq: 2, intent: 'sell_item', itemSlot: 0 });
+    for (let i = 0; i < TICK_RATE; i++) sim.step();
+    sim.queueCommand({ slot: 3, seq: 3, intent: 'undo_shop' });
+    sim.step();
+    expect(ez.items[0]).toBe('long_sword');
+    expect(ez.gold).toBe(afterPurchase + PASSIVE_GOLD_PER_SEC);
+    sim.queueCommand({ slot: 3, seq: 4, intent: 'undo_shop' });
+    sim.step();
+    expect(ez.items[0]).toBeNull();
+    expect(ez.gold).toBe(initial + PASSIVE_GOLD_PER_SEC);
+  });
+
+  it('cannot refund a deployed Control Ward inside the shop zone', () => {
+    const sim = makeSim();
+    const ez = sim.getChampionBySlot(3);
+    const initial = ez.gold;
+    sim.queueCommand({ slot: 3, seq: 1, intent: 'buy_item', itemId: 'control_ward' });
+    sim.step();
+    sim.queueCommand({ slot: 3, seq: 2, intent: 'use_item', itemSlot: 0 });
+    sim.step();
+    sim.queueCommand({ slot: 3, seq: 3, intent: 'undo_shop' });
+    sim.step();
+    expect(sim.wards.some((w) => w.isControl && w.ownerId === ez.id)).toBe(true);
+    expect(ez.items[0]).toBeNull();
+    expect(ez.gold).toBe(initial - ITEM_BY_ID.control_ward!.cost);
+  });
+
+  it('blocks Flash, item use and move orders during stasis and restores control afterward', () => {
+    const sim = makeSim();
+    const ez = sim.getChampionBySlot(3);
+    ez.spellD = 'flash';
+    ez.items[0] = 'zhonyas';
+    ez.items[1] = 'control_ward';
+    const destination = { x: ez.x + 320, y: ez.y - 160 };
+    sim.queueCommand({ slot: 3, seq: 1, intent: 'use_item', itemSlot: 0 });
+    sim.step();
+    sim.queueCommand({ slot: 3, seq: 2, intent: 'cast_d', ...destination });
+    sim.queueCommand({ slot: 3, seq: 3, intent: 'use_item', itemSlot: 1 });
+    sim.queueCommand({ slot: 3, seq: 4, intent: 'move', ...destination });
+    sim.step();
+    expect(ez.stasisTicks).toBeGreaterThan(0);
+    expect(ez.cd.d).toBe(0);
+    expect(ez.items[1]).toBe('control_ward');
+    expect(ez.order).toBe('idle');
+    for (let i = 0; i < 3 * TICK_RATE; i++) sim.step();
+    sim.queueCommand({ slot: 3, seq: 5, intent: 'cast_d', ...destination });
+    sim.step();
+    expect(ez.cd.d).toBeGreaterThan(0);
   });
 
   it('activates Zhonya Stasis and Control Ward destroying enemy normal wards', () => {

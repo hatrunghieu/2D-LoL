@@ -239,7 +239,7 @@ export interface ChampionEntity {
   zhonyaCdTicks: number;
   gaCdTicks: number;
   gaReviveTick: number | null;
-  shopUndoStack: Array<{ gold: number; items: (string | null)[] }>;
+  shopUndoStack: Array<{ goldDelta: number; items: (string | null)[] }>;
   // New champions: Darius, Master Yi, Yasuo, Jinx, Thresh
   dariusBleedStacks: number;
   dariusBleedTicks: number;

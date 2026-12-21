@@ -190,7 +190,7 @@ export class RiftBotAI {
       return out;
     }
 
-    if (me.recalling && me.hp / me.maxHp < 0.3) return out;
+    if (me.recalling) return out;
     if (me.stasis) return out;
 
     const hpRatio = me.hp / me.maxHp;
@@ -220,15 +220,20 @@ export class RiftBotAI {
     }
 
     // 3. Retreat & heal if critically low (use Recall when safely away from enemies)
-    if (hpRatio < 0.24) this.recallingLow = true;
+    const threats = enemyChamps.filter((e) => dist(me.x, me.y, e.x, e.y) < 920);
+    const losingFight = threats.some((e) => e.hp / e.maxHp > hpRatio + 0.2);
+    if (hpRatio < 0.24 || (hpRatio < 0.38 && losingFight)) this.recallingLow = true;
     if (this.recallingLow) {
       if (hpRatio >= 0.85) {
         this.recallingLow = false;
       } else {
-        const threatClose = enemyChamps.some((e) => dist(me.x, me.y, e.x, e.y) < 900);
-        if (!threatClose && !inFountain && !me.recalling) {
+        if (!threats.length && !inFountain) {
           out.push(this.emit('recall'));
           return out;
+        }
+        if (!inFountain && threats.some((e) => dist(me.x, me.y, e.x, e.y) < 400)) {
+          if (me.spellD === 'flash' && me.cd.d === 0) out.push(this.emit('cast_d', fountain));
+          else if (me.spellF === 'flash' && me.cd.f === 0) out.push(this.emit('cast_f', fountain));
         }
         out.push(this.emit('move', { x: fountain.x, y: fountain.y }));
         return out;
@@ -251,7 +256,6 @@ export class RiftBotAI {
     const allyMinions = obs.minions.filter((m) => m.alive && m.team === this.team);
 
     // Regroup under a friendly tower instead of returning alone into a duo.
-    const threats = enemyChamps.filter((e) => dist(me.x, me.y, e.x, e.y) < 920);
     if (threats.length >= 2) {
       const allies = obs.champions.filter((c) => c.alive && c.team === this.team && dist(me.x, me.y, c.x, c.y) < 850);
       const cover = obs.structures

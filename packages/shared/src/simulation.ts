@@ -1445,11 +1445,6 @@ export class RiftSimulation {
       return;
     }
 
-    if (cmd.intent === 'use_item' && cmd.itemSlot !== undefined) {
-      if (ch.alive) this.tryUseItem(ch, cmd.itemSlot, cmd, events);
-      return;
-    }
-
     if (cmd.intent === 'take_lantern') {
       if (!ch.alive || ch.stasisTicks > 0 || ch.cc.stunTicks > 0 || ch.cc.rootTicks > 0) return;
       const lantern = this.zones.find(
@@ -1496,7 +1491,12 @@ export class RiftSimulation {
       return;
     }
 
-    if (!ch.alive) return;
+    if (!ch.alive || ch.stasisTicks > 0) return;
+
+    if (cmd.intent === 'use_item' && cmd.itemSlot !== undefined) {
+      this.tryUseItem(ch, cmd.itemSlot, cmd, events);
+      return;
+    }
 
     const stunned = ch.cc.stunTicks > 0 || ch.cc.airborneTicks > 0 || ch.cc.charmTicks > 0;
     const rooted = ch.cc.rootTicks > 0;
@@ -1605,6 +1605,13 @@ export class RiftSimulation {
     ch.skillPoints--;
   }
 
+  private recordShopTrade(ch: ChampionEntity, goldDelta: number): void {
+    // Reverse only this trade on Undo, preserving income earned since then.
+    ch.shopUndoStack.push({ goldDelta, items: [...ch.items] });
+    if (ch.shopUndoStack.length > 8) ch.shopUndoStack.shift();
+    ch.gold += goldDelta;
+  }
+
   private tryBuyItem(ch: ChampionEntity, itemId: string, events: SimEvent[]): void {
     const f = getTeamFountain(ch.team);
     if (ch.alive && distSq(ch.x, ch.y, f.x, f.y) > FOUNTAIN_SHOP_RADIUS * FOUNTAIN_SHOP_RADIUS) return;
@@ -1616,16 +1623,13 @@ export class RiftSimulation {
 
     if (item.consumableHeal) {
       if (ch.hp >= ch.maxHp) return;
+      ch.shopUndoStack = [];
       ch.gold -= plan.cost;
       this.healChampion(ch, item.consumableHeal, events, true);
       return;
     }
 
-    // Snapshot for Fountain Undo
-    ch.shopUndoStack.push({ gold: ch.gold, items: [...ch.items] });
-    if (ch.shopUndoStack.length > 8) ch.shopUndoStack.shift();
-
-    ch.gold -= plan.cost;
+    this.recordShopTrade(ch, -plan.cost);
     for (const slotIdx of plan.consumedSlots) {
       ch.items[slotIdx] = null;
     }
@@ -1639,10 +1643,9 @@ export class RiftSimulation {
     const itemId = ch.items[slotIdx];
     if (!itemId) return;
     const item = ITEM_BY_ID[itemId];
-    ch.shopUndoStack.push({ gold: ch.gold, items: [...ch.items] });
-    if (ch.shopUndoStack.length > 8) ch.shopUndoStack.shift();
+    if (!item) return;
+    this.recordShopTrade(ch, Math.round(item.cost * 0.7));
     ch.items[slotIdx] = null;
-    if (item) ch.gold += Math.round(item.cost * 0.7);
     this.refreshChampionStats(ch);
   }
 
@@ -1651,7 +1654,7 @@ export class RiftSimulation {
     if (ch.alive && distSq(ch.x, ch.y, f.x, f.y) > FOUNTAIN_SHOP_RADIUS * FOUNTAIN_SHOP_RADIUS) return;
     const prev = ch.shopUndoStack.pop();
     if (!prev) return;
-    ch.gold = prev.gold;
+    ch.gold -= prev.goldDelta;
     ch.items = [...prev.items];
     this.refreshChampionStats(ch);
   }
@@ -1673,6 +1676,7 @@ export class RiftSimulation {
       ch.recallEndTick = null;
       events.push({ type: 'vfx', tick: this.tick, kind: 'zhonya_stasis', x: ch.x, y: ch.y, team: ch.team });
     } else if (spec.activeEffect === 'control_ward') {
+      ch.shopUndoStack = [];
       const tx = cmd.x ?? ch.x + ch.facingX * 260;
       const ty = cmd.y ?? ch.y + ch.facingY * 260;
       const dx = tx - ch.x;
@@ -4550,11 +4554,12 @@ export class RiftSimulation {
     const sources = this.collectVisionSources(team);
     const visibleEnemyIds = new Set<number>();
 
+    const matchOver = this.matchResult !== 'ongoing';
     const champions: ChampionView[] = [];
     for (const c of this.champions) {
       const isAlly = c.team === team;
       const bushId = getBushIdAt(c.x, c.y);
-      const vis = isAlly || !c.alive || isPointVisibleToSources(c.x, c.y, bushId, c.revealTicksLeft, sources);
+      const vis = matchOver || isAlly || !c.alive || isPointVisibleToSources(c.x, c.y, bushId, c.revealTicksLeft, sources);
       if (!vis) continue;
       if (!isAlly) visibleEnemyIds.add(c.id);
       champions.push({
@@ -4587,7 +4592,7 @@ export class RiftSimulation {
         deaths: c.deaths,
         assists: c.assists,
         cs: c.cs,
-        gold: isAlly ? c.gold : 0,
+        gold: isAlly || matchOver ? c.gold : 0,
         items: [...c.items],
         spellD: c.spellD,
         spellF: c.spellF,
