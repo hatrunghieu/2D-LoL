@@ -25,6 +25,11 @@ export interface PingWheelState {
   selected: PingKind;
 }
 
+const GAME_MOD_KEYS = new Set([
+  'q', 'w', 'e', 'r', 'd', 'f', 'a', 's', 'g', 'p', 'b', 'y',
+  'z', 'x', 'c', 'v', '1', '2', '3', '4', '5', '6'
+]);
+
 export type CastMode = 'quick' | 'quick_indicator' | 'normal';
 
 export class InputController {
@@ -45,6 +50,8 @@ export class InputController {
   private keysHeld = new Set<string>();
 
   public onOpenChat: (() => void) | null = null;
+  public onEscape: (() => void) | null = null;
+  public isSettingsOpen: (() => boolean) | null = null;
   private canvas: HTMLCanvasElement;
   private camera: Camera;
   private active = false;
@@ -70,15 +77,22 @@ export class InputController {
   private bKeyDown = (e: KeyboardEvent) => this.onKeyDown(e);
   private bKeyUp = (e: KeyboardEvent) => this.onKeyUp(e);
   private bTouch = (e: TouchEvent) => this.onTouchStart(e);
-  private bBlur = () => {
-    this.indicatorAbility = null;
-    this.attackMoveArmed = false;
+  private bBlur = () => this.clearTransientState();
+
+  public clearHeldKeys(): void {
     this.spaceHeld = false;
     this.tabHeld = false;
+    this.keysHeld.clear();
+  }
+
+  public clearTransientState(): void {
+    this.indicatorAbility = null;
+    this.attackMoveArmed = false;
     this.minimapDragging = false;
     this.pingWheel = null;
-    this.keysHeld.clear();
-  };
+    this.canvas.classList.remove('cursor-amove');
+    this.clearHeldKeys();
+  }
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -330,6 +344,22 @@ export class InputController {
     }
   }
 
+  private resolveKey(e: KeyboardEvent): string {
+    const code = e.code;
+    if (code.startsWith('Key') && code.length === 4) return code[3]!.toLowerCase();
+    if (code.startsWith('Digit') && code.length === 6) return code[5]!;
+    if (code === 'Space') return ' ';
+    if (code === 'Escape') return 'escape';
+    if (code === 'Enter') return 'enter';
+    if (code === 'Tab') return 'tab';
+    if (code === 'ArrowLeft') return 'arrowleft';
+    if (code === 'ArrowRight') return 'arrowright';
+    if (code === 'ArrowUp') return 'arrowup';
+    if (code === 'ArrowDown') return 'arrowdown';
+    if (code === 'AltLeft' || code === 'AltRight') return 'alt';
+    return e.key.toLowerCase();
+  }
+
   private mapAbilityKey(k: string): AbilityKey | null {
     if (this.wasdPan) {
       if (k === 'z') return 'q';
@@ -344,23 +374,58 @@ export class InputController {
 
   private isTypingInInput(): boolean {
     const tag = document.activeElement?.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   }
 
   private onKeyDown(e: KeyboardEvent): void {
     if (!this.active) return;
-    const k = e.key.toLowerCase();
+    if (this.isTypingInInput()) return;
+
+    const k = this.resolveKey(e);
+
+    // Block browser default shortcuts on game keys even on key repeat
+    // (keep Ctrl+Shift+I / Ctrl+Shift+R / F11 / F12 working normally)
+    if (k === 'tab' || k === ' ' || k.startsWith('arrow') || k === 'alt') {
+      e.preventDefault();
+    } else if (e.ctrlKey && !e.shiftKey && !e.metaKey && GAME_MOD_KEYS.has(k)) {
+      e.preventDefault();
+    } else if (e.altKey && !e.metaKey && GAME_MOD_KEYS.has(k)) {
+      e.preventDefault();
+    }
+
+    // Handle Escape with LoL priority: cancel aim/ping -> close shop/settings -> open settings
+    if (k === 'escape') {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (this.indicatorAbility || this.attackMoveArmed || this.pingWheel) {
+        this.indicatorAbility = null;
+        this.attackMoveArmed = false;
+        this.pingWheel = null;
+        this.canvas.classList.remove('cursor-amove');
+        return;
+      }
+      if (this.onEscape) {
+        this.onEscape();
+        return;
+      }
+      this.selectedTargetId = null;
+      return;
+    }
+
+    // While Settings modal is open, ignore gameplay hotkeys so spells aren't wasted
+    if (this.isSettingsOpen?.()) return;
+
     this.keysHeld.add(k);
 
-    if (this.isTypingInInput()) return;
     if (k === 'enter') {
       e.preventDefault();
+      if (e.repeat) return;
+      this.clearHeldKeys();
       this.onOpenChat?.();
       return;
     }
 
     if (k === 'tab') {
-      e.preventDefault();
       this.tabHeld = true;
       return;
     }
@@ -372,31 +437,30 @@ export class InputController {
     this.mouseWorldX = cursor.x;
     this.mouseWorldY = cursor.y;
 
-    // Ctrl + ability key level up
-    const abCtrl = this.mapAbilityKey(k);
-    if (e.ctrlKey && abCtrl) {
+    // Ctrl or Alt (browser-safe alternative for Ctrl+W) + ability key to level up
+    const abMod = this.mapAbilityKey(k);
+    if ((e.ctrlKey !== e.altKey) && !e.metaKey && abMod) {
       e.preventDefault();
-      this.emit('level_up', { ability: abCtrl });
+      this.emit('level_up', { ability: abMod });
       return;
     }
 
-    if (k === ' ') { e.preventDefault(); this.spaceHeld = true; return; }
+    if (k === ' ') { this.spaceHeld = true; return; }
     if (k === 'y') { this.onToggleLock(); return; }
     if (k === 'p') { this.onToggleShop(); return; }
     if (k === 'b') { this.emit('recall'); return; }
     if (k === '4' && !e.shiftKey) { this.emit('ward', { x: this.mouseWorldX, y: this.mouseWorldY }); return; }
-    if (k === '1' || k === '2' || k === '3' || k === '5' || k === '6') {
-      this.emit('use_item', { itemSlot: Number(k) - 1, x: this.mouseWorldX, y: this.mouseWorldY });
-      return;
-    }
     if (k === '4' && e.shiftKey) {
       this.emit('use_item', { itemSlot: 3, x: this.mouseWorldX, y: this.mouseWorldY });
       return;
     }
-    if (k === 's' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = false; this.emit('stop'); return; }
-    if (k === 'a' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = true; return; }
+    if (k === '1' || k === '2' || k === '3' || k === '5' || k === '6') {
+      this.emit('use_item', { itemSlot: Number(k) - 1, x: this.mouseWorldX, y: this.mouseWorldY });
+      return;
+    }
+    if (k === 's' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = false; this.canvas.classList.remove('cursor-amove'); this.emit('stop'); return; }
+    if (k === 'a' && !this.wasdPan) { this.indicatorAbility = null; this.attackMoveArmed = true; this.canvas.classList.add('cursor-amove'); return; }
     if (k === 'g') { this.openPingWheel('key', this.mouseClientX, this.mouseClientY, 'danger'); return; }
-    if (k === 'escape') { this.indicatorAbility = null; this.attackMoveArmed = false; this.pingWheel = null; this.selectedTargetId = null; this.canvas.classList.remove('cursor-amove'); return; }
 
     if ((k === 'd' && !this.wasdPan) || k === 'f' || (this.wasdPan && k === 'q')) {
       const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
@@ -408,6 +472,7 @@ export class InputController {
     const ab = this.mapAbilityKey(k);
     if (ab) {
       this.attackMoveArmed = false;
+      this.canvas.classList.remove('cursor-amove');
       if (this.castMode === 'quick') {
         const target = this.findTargetAt(this.mouseWorldX, this.mouseWorldY);
         this.emit(`cast_${ab}` as PlayerCommand['intent'], { x: this.mouseWorldX, y: this.mouseWorldY, targetId: target?.id });
@@ -418,7 +483,7 @@ export class InputController {
   }
 
   private onKeyUp(e: KeyboardEvent): void {
-    const k = e.key.toLowerCase();
+    const k = this.resolveKey(e);
     this.keysHeld.delete(k);
     if (this.isTypingInInput()) return;
     if (k === ' ') this.spaceHeld = false;

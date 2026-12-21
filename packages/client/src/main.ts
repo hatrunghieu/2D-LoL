@@ -52,6 +52,7 @@ let lobbyReady = false;
 let selectedSpellD: SummonerSpellId = CHAMPION_SPECS.ahri.defaultD;
 let selectedSpellF: SummonerSpellId = CHAMPION_SPECS.ahri.defaultF;
 let shopOpen = false;
+let settingsOpen = false;
 let shopCat = 'rec';
 let shopSearchQuery = '';
 let shopLayoutKey = '';
@@ -288,18 +289,62 @@ function pushKillFeed(text: string, killerChamp?: ChampionId, victimChamp?: Cham
   setTimeout(() => row.remove(), 8000);
 }
 
+function toggleSettings(force?: boolean): void {
+  settingsOpen = force !== undefined ? force : !settingsOpen;
+  if (settingsOpen) {
+    if (shopOpen) toggleShop(false);
+    input.clearTransientState();
+    hideTooltip();
+  }
+  $('settings-modal').classList.toggle('hidden', !settingsOpen);
+}
+
 function toggleShop(force?: boolean): void {
   shopOpen = force !== undefined ? force : !shopOpen;
+  if (shopOpen && settingsOpen) toggleSettings(false);
   $('shop-modal').classList.toggle('hidden', !shopOpen);
   if (shopOpen) {
     renderShop();
   } else {
     shopSearchQuery = '';
     const si = $<HTMLInputElement>('shop-search');
-    if (si) si.value = '';
+    if (si) {
+      si.value = '';
+      if (document.activeElement === si) si.blur();
+    }
     hideTooltip();
   }
 }
+
+function lockKeyboardShortcuts(): void {
+  const kb = (navigator as Navigator & { keyboard?: { lock?: (codes: string[]) => Promise<void> } }).keyboard;
+  if (kb?.lock && document.fullscreenElement) {
+    kb.lock(['KeyW', 'KeyQ', 'KeyE', 'KeyR', 'Tab']).catch(() => {});
+  }
+}
+
+function unlockKeyboardShortcuts(): void {
+  const kb = (navigator as Navigator & { keyboard?: { unlock?: () => void } }).keyboard;
+  try { kb?.unlock?.(); } catch { /* ignore */ }
+}
+
+function updateFullscreenButton(): void {
+  const btn = document.getElementById('set-fullscreen-btn');
+  if (!btn) return;
+  btn.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Enter Fullscreen';
+}
+
+document.addEventListener('fullscreenchange', () => {
+  updateFullscreenButton();
+  if (document.fullscreenElement) lockKeyboardShortcuts();
+  else unlockKeyboardShortcuts();
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (!inGame || resultShown) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
 
 function pushChatMessage(sender: string, team: Team, text: string, all: boolean): void {
   const log = $('chat-log');
@@ -323,10 +368,21 @@ input.onOpenChat = () => {
   ci.focus();
 };
 
+input.onEscape = () => {
+  if (shopOpen) {
+    toggleShop(false);
+    return;
+  }
+  toggleSettings();
+};
+
+input.isSettingsOpen = () => settingsOpen;
+
 $<HTMLInputElement>('chat-input').addEventListener('keydown', (e) => {
   const ci = e.currentTarget as HTMLInputElement;
   e.stopPropagation();
   if (e.key === 'Escape') {
+    e.preventDefault();
     ci.value = '';
     ci.blur();
     ci.classList.add('hidden');
@@ -494,10 +550,12 @@ function wireTransport(t: IGameTransport): void {
     inGame = true;
     resultShown = false;
     shopOpen = false;
+    settingsOpen = false;
     $('menu-overlay').classList.add('hidden');
     $('result-overlay').classList.add('hidden');
     $('hud').classList.remove('hidden');
     $('shop-modal').classList.add('hidden');
+    $('settings-modal').classList.add('hidden');
     $('kill-feed').innerHTML = '';
     $('chat-log').innerHTML = '';
     renderer.clearVfx();
@@ -567,6 +625,8 @@ function wireTransport(t: IGameTransport): void {
     if (snap.matchResult !== 'ongoing' && !resultShown) {
       resultShown = true;
       inGame = false;
+      toggleShop(false);
+      toggleSettings(false);
       input.setActive(false);
       const win = (snap.matchResult === 'blue_win' && meta.team === 'blue') || (snap.matchResult === 'red_win' && meta.team === 'red');
       $('result-title').textContent = win ? 'VICTORY' : 'DEFEAT';
@@ -999,6 +1059,13 @@ $<HTMLInputElement>('shop-search').addEventListener('input', (e) => {
   shopSearchQuery = (e.target as HTMLInputElement).value;
   if (shopOpen) renderShop();
 });
+$<HTMLInputElement>('shop-search').addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    toggleShop(false);
+  }
+});
 
 // Wire rich Hextech tooltips & click-to-cast on HUD skill/summoner/XP slots
 bindTooltip($('hud-passive'), () => {
@@ -1099,8 +1166,21 @@ document.querySelectorAll('#cast-select .seg-btn').forEach((btn) =>
 $('hud-cast-btn').addEventListener('click', () =>
   setCast(input.castMode === 'quick' ? 'quick_indicator' : input.castMode === 'quick_indicator' ? 'normal' : 'quick')
 );
-$('hud-settings-btn').addEventListener('click', () => $('settings-modal').classList.toggle('hidden'));
-$('close-settings-btn').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
+$('hud-settings-btn').addEventListener('click', () => toggleSettings());
+$('close-settings-btn').addEventListener('click', () => toggleSettings(false));
+$('set-fullscreen-btn').addEventListener('click', async () => {
+  try {
+    if (!document.fullscreenElement) {
+      await document.documentElement.requestFullscreen();
+      lockKeyboardShortcuts();
+    } else {
+      await document.exitFullscreen();
+    }
+  } catch {
+    // Fullscreen can be blocked by browser policy
+  }
+  updateFullscreenButton();
+});
 $<HTMLSelectElement>('set-cast-select').addEventListener('change', (e) => setCast((e.target as HTMLSelectElement).value as CastMode));
 $<HTMLInputElement>('set-vol-range').addEventListener('input', (e) => {
   const v = Number((e.target as HTMLInputElement).value);
@@ -1111,7 +1191,7 @@ $<HTMLInputElement>('set-wasd-check').addEventListener('change', (e) => {
   input.wasdPan = (e.target as HTMLInputElement).checked;
 });
 $('surrender-btn').addEventListener('click', () => {
-  $('settings-modal').classList.add('hidden');
+  toggleSettings(false);
   input.emit('surrender');
 });
 document.querySelectorAll('.touch-bar button').forEach((btn) => {
@@ -1268,6 +1348,7 @@ function returnToMenu(): void {
   transport?.dispose(); transport = null; latestSnap = null; inGame = false; input.setActive(false);
   reconnectDialog.close();
   toggleShop(false);
+  toggleSettings(false);
   $('scoreboard-modal').classList.add('hidden');
   $('result-overlay').classList.add('hidden'); $('hud').classList.add('hidden');
   $('lobby-panel').classList.add('hidden'); $('setup-panel').classList.remove('hidden'); $('menu-overlay').classList.remove('hidden');
